@@ -46,6 +46,7 @@ export interface CollectionStats {
   totalPaid: number;
   totalEstimated: number;
   totalProfitLoss: number;
+  sealedCount: number;
   cibCount: number;
   incompleteCount: number;
   looseCount: number;
@@ -124,6 +125,22 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  duplicateItem: (id: number, payload?: Record<string, unknown>) =>
+    request<{ item: CollectionItem }>(`/api/items/${id}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  swapComponent: (
+    id: number,
+    payload: { targetItemId: number; sourceComponentIndex: number; targetComponentIndex?: number }
+  ) =>
+    request<{ sourceItem: CollectionItem; targetItem: CollectionItem }>(
+      `/api/items/${id}/swap-component`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
   moveToCollection: (id: number, payload: Record<string, unknown>) =>
     request<{ item: CollectionItem }>(`/api/items/${id}/move-to-collection`, {
       method: 'POST',

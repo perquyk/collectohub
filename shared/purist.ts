@@ -10,6 +10,7 @@ import { LANGUAGE_SHORT } from './types.js';
 export interface EvaluatableItem {
   status: 'owned' | 'wishlist';
   edition: string;
+  isSealed?: boolean;
   pricePaid: number | null;
   estimatedValue: number | null;
   estimatedLoose: number | null;
@@ -58,7 +59,9 @@ export function evaluateItem(item: EvaluatableItem): ItemEvaluation {
   const hasRepro = components.some((c) => c.status === 'repro');
 
   let completeness: CompletenessLevel;
-  if (components.length === 0) {
+  if (item.isSealed) {
+    completeness = 'Sealed';
+  } else if (components.length === 0) {
     completeness = 'Geen onderdelen';
   } else if (required.length > 0 && presentRequired.length === required.length) {
     completeness = 'CIB';
@@ -79,16 +82,12 @@ export function evaluateItem(item: EvaluatableItem): ItemEvaluation {
 
     for (const comp of components) {
       if (comp.status === 'missing') {
-        if (item.puristRequireCib && comp.requiredForCib) {
-          const langHint =
-            comp.category !== 'case' && targetLang !== 'NONE'
-              ? ` (${targetLangShort})`
-              : '';
+        if (!item.isSealed && item.puristRequireCib && comp.requiredForCib) {
           puristIssues.push({
             componentName: comp.name,
             category: comp.category,
             kind: 'missing',
-            summary: `${comp.name} ontbreekt — zoek ${targetLang !== 'NONE' && comp.category !== 'case' ? targetLangShort + '-versie' : 'origineel'}${langHint ? '' : ''}`,
+            summary: `${comp.name} ontbreekt — zoek ${targetLang !== 'NONE' && comp.category !== 'case' ? targetLangShort + '-versie' : 'origineel'}`,
             wantedLanguage: comp.category !== 'case' ? targetLang : undefined,
           });
         }
@@ -143,23 +142,25 @@ export function evaluateItem(item: EvaluatableItem): ItemEvaluation {
     }
   }
 
-  // Pick effective estimated value: explicit estimatedValue first, otherwise match CIB / Loose
+  // Pick effective estimated value: explicit estimatedValue first, otherwise Sealed -> New, CIB -> CIB, Loose -> Loose
   let effectiveEstimatedValue: number | null = item.estimatedValue;
   if (effectiveEstimatedValue === null) {
-    if (completeness === 'CIB' && item.estimatedCib !== null) {
+    if (completeness === 'Sealed' && item.estimatedNew !== null) {
+      effectiveEstimatedValue = item.estimatedNew;
+    } else if (completeness === 'CIB' && item.estimatedCib !== null) {
       effectiveEstimatedValue = item.estimatedCib;
     } else if (completeness === 'Loose' && item.estimatedLoose !== null) {
       effectiveEstimatedValue = item.estimatedLoose;
     } else if (item.estimatedCib !== null && item.estimatedLoose !== null) {
-      // Partial item: weighted interpolation between loose and CIB based on CIB progress
       const ratio =
         required.length > 0 ? presentRequired.length / required.length : 0.5;
-      effectiveEstimatedValue = Math.round(
-        (item.estimatedLoose + (item.estimatedCib - item.estimatedLoose) * ratio) *
-          100
-      ) / 100;
+      effectiveEstimatedValue =
+        Math.round(
+          (item.estimatedLoose + (item.estimatedCib - item.estimatedLoose) * ratio) * 100
+        ) / 100;
     } else {
-      effectiveEstimatedValue = item.estimatedCib ?? item.estimatedLoose ?? null;
+      effectiveEstimatedValue =
+        item.estimatedNew ?? item.estimatedCib ?? item.estimatedLoose ?? null;
     }
   }
 

@@ -207,6 +207,8 @@ function initSchema(db: DatabaseSync): void {
 
   ensureColumn('catalog_entries', 'barcode', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('collection_items', 'barcode', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('collection_items', 'copy_label', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('collection_items', 'is_sealed', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_catalog_barcode ON catalog_entries(barcode);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_items_barcode ON collection_items(barcode);');
 }

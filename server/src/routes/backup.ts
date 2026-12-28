@@ -95,11 +95,12 @@ backupRouter.post('/import', (req: AuthenticatedRequest, res) => {
     const insertItem = db.prepare(`
       INSERT INTO collection_items (
         user_id, catalog_entry_id, status, title, platform_id, product_id, barcode, region, edition,
+        copy_label, is_sealed,
         cover_url, price_paid, purchase_date, purchase_source, target_max_price,
         estimated_value, estimated_loose, estimated_cib, estimated_new, price_updated_at,
         purist_enabled, purist_target_language, purist_require_cib, purist_target_edition,
         wishlist_priority, notes, tags_json
-      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertComp = db.prepare(`
@@ -124,6 +125,8 @@ backupRouter.post('/import', (req: AuthenticatedRequest, res) => {
         String(item.barcode || ''),
         String(item.region || 'PAL'),
         String(item.edition || 'Standard'),
+        String(item.copyLabel || ''),
+        item.isSealed ? 1 : 0,
         String(item.coverUrl || ''),
         item.pricePaid ?? null,
         item.purchaseDate ?? null,

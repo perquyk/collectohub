@@ -108,22 +108,48 @@ export function App() {
     [items]
   );
 
+  const getCopyGroupKey = useCallback((item: { platformId: string; productId: string; title: string }) => {
+    const baseSerial = item.productId
+      .trim()
+      .toUpperCase()
+      .replace(/-(FR|DE|EN|NL|ES|IT|UK|0|1)$/, '');
+    if (baseSerial) return `serial:${item.platformId}:${baseSerial}`;
+    const cleanTitle = item.title
+      .replace(/\s*\([^)]*\)/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    return `title:${item.platformId}:${cleanTitle}`;
+  }, []);
+
+  const copyGroupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of ownedItems) {
+      const k = getCopyGroupKey(item);
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return counts;
+  }, [ownedItems, getCopyGroupKey]);
+
   const filteredOwned = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return ownedItems
       .filter((item) => {
         if (platformFilter && item.platformId !== platformFilter) return false;
         if (q) {
-          const hay = `${item.title} ${item.productId} ${item.barcode || ''} ${item.notes} ${item.tags.join(' ')} ${item.edition}`.toLowerCase();
+          const hay = `${item.title} ${item.productId} ${item.barcode || ''} ${item.copyLabel || ''} ${item.notes} ${item.tags.join(' ')} ${item.edition}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         switch (statusFilter) {
+          case 'sealed':
+            return item.isSealed || item.evaluation.completeness === 'Sealed';
           case 'cib':
             return item.evaluation.completeness === 'CIB';
           case 'incomplete':
             return item.evaluation.completeness === 'Incompleet';
           case 'loose':
             return item.evaluation.completeness === 'Loose';
+          case 'duplicates':
+            return (copyGroupCounts.get(getCopyGroupKey(item)) || 0) >= 2;
           case 'purist_ok':
             return item.puristEnabled && item.evaluation.puristSatisfied;
           case 'purist_upgrade':
@@ -148,7 +174,7 @@ export function App() {
             return b.updatedAt.localeCompare(a.updatedAt);
         }
       });
-  }, [ownedItems, platformFilter, searchQuery, statusFilter, sortBy]);
+  }, [ownedItems, platformFilter, searchQuery, statusFilter, sortBy, copyGroupCounts, getCopyGroupKey]);
 
   function openNewItemModal(status: 'owned' | 'wishlist') {
     const defaultPlat = platforms.find((p) => p.id === (platformFilter || 'ps1')) || platforms[0];
@@ -161,6 +187,8 @@ export function App() {
       barcode: '',
       region: 'PAL',
       edition: 'Black Label / Standard',
+      copyLabel: '',
+      isSealed: false,
       coverUrl: '',
       pricePaid: '',
       purchaseDate: new Date().toISOString().slice(0, 10),
@@ -395,6 +423,7 @@ export function App() {
                   <div className="metric-label">Games in bezit</div>
                   <div className="metric-value">{stats.ownedCount}</div>
                   <div className="metric-sub">
+                    {stats.sealedCount > 0 ? `${stats.sealedCount} Sealed · ` : ''}
                     {stats.cibCount} CIB · {stats.incompleteCount} Incompleet · {stats.looseCount} Loose
                   </div>
                 </div>
@@ -445,7 +474,7 @@ export function App() {
                   className="input"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Zoek op titel, Product ID (bv. SLES-03936), tag of notitie..."
+                  placeholder="Zoek op titel, Product ID, barcode, label (Sealed/Playable)..."
                 />
               </div>
 
@@ -499,9 +528,11 @@ export function App() {
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
                 <option value="all">Alle statussen</option>
+                <option value="sealed">Sealed (Nieuw)</option>
                 <option value="cib">Volledig CIB</option>
                 <option value="incomplete">Incompleet</option>
                 <option value="loose">Loose (enkel disc/cart)</option>
+                <option value="duplicates">Dubbels / Meerdere exemplaren (2+)</option>
                 <option value="purist_ok">Purist OK</option>
                 <option value="purist_upgrade">Purist upgrade nodig</option>
                 <option value="repro">Bevat repro</option>
@@ -577,6 +608,7 @@ export function App() {
                 {filteredOwned.map((item) => {
                   const plat = platformMap.get(item.platformId);
                   const ev = item.evaluation;
+                  const copyCount = copyGroupCounts.get(getCopyGroupKey(item)) || 1;
                   return (
                     <article
                       key={item.id}
@@ -594,7 +626,10 @@ export function App() {
                         <span className="game-card-platform-tag">
                           {plat?.shortName || item.platformId}
                         </span>
-                        <span className="game-card-region-tag">{item.region}</span>
+                        <span className="game-card-region-tag">
+                          {copyCount >= 2 ? `${copyCount}x · ` : ''}
+                          {item.region}
+                        </span>
                       </div>
 
                       <div className="game-card-body">
@@ -605,16 +640,23 @@ export function App() {
                         </div>
 
                         <div className="badge-row">
+                          {item.copyLabel && (
+                            <span className="badge badge-info">{item.copyLabel}</span>
+                          )}
                           <span
                             className={`badge ${
-                              ev.completeness === 'CIB'
+                              ev.completeness === 'Sealed'
+                                ? 'badge-accent'
+                                : ev.completeness === 'CIB'
                                 ? 'badge-ok'
                                 : ev.completeness === 'Loose'
                                 ? 'badge-danger'
                                 : 'badge-warn'
                             }`}
                           >
-                            {ev.completeness} ({ev.cibProgress.present}/{ev.cibProgress.required})
+                            {ev.completeness === 'Sealed'
+                              ? 'Sealed'
+                              : `${ev.completeness} (${ev.cibProgress.present}/${ev.cibProgress.required})`}
                           </span>
                           {item.puristEnabled && (
                             <span
@@ -687,13 +729,22 @@ export function App() {
                     {filteredOwned.map((item) => {
                       const plat = platformMap.get(item.platformId);
                       const ev = item.evaluation;
+                      const copyCount = copyGroupCounts.get(getCopyGroupKey(item)) || 1;
                       return (
                         <tr
                           key={item.id}
                           onClick={() => setEditingDraft(createDraftFromItem(item))}
                         >
                           <td>
-                            <strong>{item.title}</strong>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <strong>{item.title}</strong>
+                              {item.copyLabel && (
+                                <span className="badge badge-info">{item.copyLabel}</span>
+                              )}
+                              {copyCount >= 2 && (
+                                <span className="badge badge-neutral mono">{copyCount}x</span>
+                              )}
+                            </div>
                             <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                               {item.region} · {item.edition}
                             </div>
@@ -703,10 +754,16 @@ export function App() {
                           <td>
                             <span
                               className={`badge ${
-                                ev.completeness === 'CIB' ? 'badge-ok' : 'badge-warn'
+                                ev.completeness === 'Sealed'
+                                  ? 'badge-accent'
+                                  : ev.completeness === 'CIB'
+                                  ? 'badge-ok'
+                                  : 'badge-warn'
                               }`}
                             >
-                              {ev.completeness} ({ev.cibProgress.present}/{ev.cibProgress.required})
+                              {ev.completeness === 'Sealed'
+                                ? 'Sealed'
+                                : `${ev.completeness} (${ev.cibProgress.present}/${ev.cibProgress.required})`}
                             </span>
                           </td>
                           <td>
@@ -783,6 +840,7 @@ export function App() {
         {activeTab === 'lookup' && (
           <LookupView
             platforms={platforms}
+            ownedItems={ownedItems}
             defaultPuristLanguage={user.defaultPuristLanguage}
             currency={currency}
             onStartDraft={(draft) => setEditingDraft(draft)}
@@ -852,9 +910,19 @@ export function App() {
 
       {editingDraft && (
         <ItemModal
+          key={editingDraft.id ?? 'new'}
           initialDraft={editingDraft}
           platforms={platforms}
           currency={currency}
+          siblingCopies={
+            editingDraft.id
+              ? ownedItems.filter(
+                  (other) =>
+                    other.id !== editingDraft.id &&
+                    getCopyGroupKey(other) === getCopyGroupKey(editingDraft)
+                )
+              : []
+          }
           onClose={() => setEditingDraft(null)}
           onSaved={async (saved) => {
             setEditingDraft(null);
@@ -862,6 +930,13 @@ export function App() {
             if (activeTab === 'lookup') {
               setActiveTab(saved.status === 'wishlist' ? 'wishlist' : 'collection');
             }
+          }}
+          onDuplicated={async (newCopy) => {
+            await loadAppData();
+            setEditingDraft(createDraftFromItem(newCopy));
+          }}
+          onSwapped={async () => {
+            await loadAppData();
           }}
           onDeleted={async () => {
             setEditingDraft(null);

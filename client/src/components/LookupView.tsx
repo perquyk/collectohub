@@ -4,6 +4,7 @@ import { formatCurrency } from '@shared/purist';
 import {
   LANGUAGE_LABELS,
   type CatalogEntry,
+  type CollectionItem,
   type ItemComponent,
   type ItemStatus,
   type LanguageCode,
@@ -40,6 +41,7 @@ const EXAMPLE_IDS = [
 
 interface LookupViewProps {
   platforms: Platform[];
+  ownedItems?: CollectionItem[];
   defaultPuristLanguage: LanguageCode;
   currency: string;
   onStartDraft: (draft: ItemDraft) => void;
@@ -49,6 +51,7 @@ interface LookupViewProps {
 
 export function LookupView({
   platforms,
+  ownedItems = [],
   defaultPuristLanguage,
   currency,
   onStartDraft,
@@ -257,6 +260,8 @@ export function LookupView({
       barcode: detectedBarcode,
       region: rel.region !== 'Unknown' ? rel.region : 'PAL',
       edition: 'Black Label / Standard',
+      copyLabel: existingOwnedMatches.length > 0 ? '2e Exemplaar / Donor' : '',
+      isSealed: false,
       coverUrl,
       pricePaid: '',
       purchaseDate: new Date().toISOString().slice(0, 10),
@@ -315,6 +320,8 @@ export function LookupView({
       barcode: entry.barcode || detectedBarcode,
       region: entry.region,
       edition: 'Black Label / Standard',
+      copyLabel: existingOwnedMatches.length > 0 ? '2e Exemplaar / Donor' : '',
+      isSealed: false,
       coverUrl,
       pricePaid: '',
       purchaseDate: new Date().toISOString().slice(0, 10),
@@ -352,6 +359,8 @@ export function LookupView({
       region:
         result?.parsed.region && result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
       edition: 'Standard',
+      copyLabel: existingOwnedMatches.length > 0 ? '2e Exemplaar / Donor' : '',
+      isSealed: false,
       coverUrl,
       pricePaid: '',
       purchaseDate: new Date().toISOString().slice(0, 10),
@@ -394,6 +403,8 @@ export function LookupView({
       barcode: detectedBarcode,
       region: result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
       edition: 'Standard',
+      copyLabel: existingOwnedMatches.length > 0 ? '2e Exemplaar / Donor' : '',
+      isSealed: false,
       coverUrl: result.onlineCandidates[0]?.coverUrl || '',
       pricePaid: '',
       purchaseDate: new Date().toISOString().slice(0, 10),
@@ -413,6 +424,45 @@ export function LookupView({
       components: comps,
     });
   }
+
+  // Detect whether user already owns 1+ copies of this looked-up game!
+  const existingOwnedMatches = (() => {
+    if (!result || ownedItems.length === 0) return [];
+    const normTitle = (t: string) =>
+      t
+        .replace(/\s*\([^)]*\)/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    const candidateSerials = new Set(
+      [
+        result.parsed.normalizedId,
+        ...result.catalogMatches.map((c) => c.productId),
+        ...result.preservationMatches.map((p) => p.serial),
+      ]
+        .map((s) => s.toUpperCase().replace(/-(FR|DE|EN|NL|ES|IT|UK|0|1)$/, ''))
+        .filter(Boolean)
+    );
+    const candidateTitles = new Set(
+      [
+        ...result.catalogMatches.map((c) => normTitle(c.title)),
+        ...result.preservationMatches.map((p) => normTitle(p.cleanTitle)),
+        result.barcodeProductMatch?.title ? normTitle(result.barcodeProductMatch.title) : '',
+      ].filter((t) => t.length >= 3)
+    );
+    const candidateBarcode = result.barcodeInfo?.ean13 || '';
+
+    return ownedItems.filter((owned) => {
+      if (candidateBarcode && owned.barcode && owned.barcode === candidateBarcode) return true;
+      const ownedBaseSerial = owned.productId
+        .toUpperCase()
+        .replace(/-(FR|DE|EN|NL|ES|IT|UK|0|1)$/, '');
+      if (ownedBaseSerial && candidateSerials.has(ownedBaseSerial)) return true;
+      const ownedT = normTitle(owned.title);
+      if (ownedT && candidateTitles.has(ownedT)) return true;
+      return false;
+    });
+  })();
 
   const parsedPlat = result?.parsed.platformId
     ? platforms.find((p) => p.id === result.parsed.platformId)
@@ -545,6 +595,29 @@ export function LookupView({
 
       {result && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Already Owned Indicator (super helpful for Frankenstein donors / Sealed + Playable) */}
+          {existingOwnedMatches.length > 0 && (
+            <div className="alert alert-info" style={{ flexDirection: 'column', gap: 6 }}>
+              <strong>
+                Je hebt deze game al {existingOwnedMatches.length}x in je collectie (extra exemplaar toevoegen als Sealed / Playable / Frankenstein-donor kan altijd!):
+              </strong>
+              <ul style={{ margin: '2px 0 0 18px', padding: 0, fontSize: 12.5 }}>
+                {existingOwnedMatches.map((owned) => (
+                  <li key={owned.id}>
+                    <strong>{owned.title}</strong>
+                    {owned.copyLabel ? ` [${owned.copyLabel}]` : ''} —{' '}
+                    <strong>{owned.evaluation.completeness}</strong>
+                    {owned.evaluation.puristIssues.length > 0
+                      ? ` · Open Purist-punten: ${owned.evaluation.puristIssues
+                          .map((i) => i.summary)
+                          .join('; ')}`
+                      : ' · Purist OK'}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Barcode Info Card when input was an EAN-13 / UPC-A */}
           {result.barcodeInfo && (
             <div className="panel">

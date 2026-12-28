@@ -135,6 +135,8 @@ function hydrateItemRow(
     barcode: String(row.barcode || ''),
     region: String(row.region || 'PAL') as RegionCode,
     edition: String(row.edition || 'Standard'),
+    copyLabel: String(row.copy_label || ''),
+    isSealed: Boolean(row.is_sealed),
     coverUrl: String(row.cover_url || ''),
     pricePaid: parseNumberOrNull(row.price_paid),
     purchaseDate: row.purchase_date ? String(row.purchase_date) : null,
@@ -204,6 +206,7 @@ itemsRouter.get('/stats/summary', (req: AuthenticatedRequest, res) => {
 
   let totalPaid = 0;
   let totalEstimated = 0;
+  let sealedCount = 0;
   let cibCount = 0;
   let incompleteCount = 0;
   let looseCount = 0;
@@ -217,7 +220,8 @@ itemsRouter.get('/stats/summary', (req: AuthenticatedRequest, res) => {
     if (item.evaluation.effectiveEstimatedValue !== null) {
       totalEstimated += item.evaluation.effectiveEstimatedValue;
     }
-    if (item.evaluation.completeness === 'CIB') cibCount++;
+    if (item.evaluation.completeness === 'Sealed') sealedCount++;
+    else if (item.evaluation.completeness === 'CIB') cibCount++;
     else if (item.evaluation.completeness === 'Loose') looseCount++;
     else incompleteCount++;
 
@@ -253,6 +257,7 @@ itemsRouter.get('/stats/summary', (req: AuthenticatedRequest, res) => {
     totalPaid: Math.round(totalPaid * 100) / 100,
     totalEstimated: Math.round(totalEstimated * 100) / 100,
     totalProfitLoss: Math.round((totalEstimated - totalPaid) * 100) / 100,
+    sealedCount,
     cibCount,
     incompleteCount,
     looseCount,
@@ -315,6 +320,8 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
   const status: ItemStatus = body.status === 'wishlist' ? 'wishlist' : 'owned';
   const region = String(body.region || 'PAL');
   const edition = String(body.edition || 'Black Label / Standard').trim();
+  const copyLabel = String(body.copyLabel || '').trim();
+  const isSealed = Boolean(body.isSealed);
   const productId = String(body.productId || '').trim().toUpperCase();
   const barcode = String(body.barcode || '').replace(/[\s-]+/g, '').trim();
   const coverUrl = String(body.coverUrl || '').trim();
@@ -346,11 +353,12 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
     .prepare(
       `INSERT INTO collection_items (
         user_id, catalog_entry_id, status, title, platform_id, product_id, barcode, region, edition,
+        copy_label, is_sealed,
         cover_url, price_paid, purchase_date, purchase_source, target_max_price,
         estimated_value, estimated_loose, estimated_cib, estimated_new, price_updated_at,
         purist_enabled, purist_target_language, purist_require_cib, purist_target_edition,
         wishlist_priority, notes, tags_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       req.user!.id,
@@ -362,6 +370,8 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
       barcode,
       region,
       edition,
+      copyLabel,
+      isSealed ? 1 : 0,
       coverUrl,
       pricePaid,
       purchaseDate,
@@ -385,7 +395,6 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
 
   let components: ItemComponent[] = Array.isArray(body.components) ? body.components : [];
   if (components.length === 0) {
-    // Populate default components from platform template
     try {
       const template = JSON.parse(String(platformRow.default_components_json || '[]')) as Array<{
         name: string;
@@ -447,6 +456,8 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
   const barcode = String(body.barcode ?? existing.barcode).replace(/[\s-]+/g, '').trim();
   const region = String(body.region ?? existing.region);
   const edition = String(body.edition ?? existing.edition).trim();
+  const copyLabel = String(body.copyLabel ?? existing.copyLabel).trim();
+  const isSealed = body.isSealed !== undefined ? Boolean(body.isSealed) : existing.isSealed;
   const coverUrl = String(body.coverUrl ?? existing.coverUrl).trim();
   const pricePaid =
     body.pricePaid !== undefined ? parseNumberOrNull(body.pricePaid) : existing.pricePaid;
@@ -507,6 +518,7 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
   db.prepare(
     `UPDATE collection_items SET
       status = ?, title = ?, platform_id = ?, product_id = ?, barcode = ?, region = ?, edition = ?,
+      copy_label = ?, is_sealed = ?,
       cover_url = ?, price_paid = ?, purchase_date = ?, purchase_source = ?, target_max_price = ?,
       estimated_value = ?, estimated_loose = ?, estimated_cib = ?, estimated_new = ?,
       price_updated_at = CASE WHEN ? THEN datetime('now') ELSE price_updated_at END,
@@ -521,6 +533,8 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
     barcode,
     region,
     edition,
+    copyLabel,
+    isSealed ? 1 : 0,
     coverUrl,
     pricePaid,
     purchaseDate,
@@ -557,6 +571,178 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
   res.json({ item: updated });
 });
 
+itemsRouter.post('/:id/duplicate', (req: AuthenticatedRequest, res) => {
+  const sourceId = Number(req.params.id);
+  const existing = loadItemWithComponents(req.user!.id, sourceId);
+  if (!existing) {
+    res.status(404).json({ error: 'Origineel item niet gevonden.' });
+    return;
+  }
+
+  const body = req.body || {};
+  const copyLabel = String(body.copyLabel || '2e Exemplaar').trim();
+  const isSealed = body.isSealed !== undefined ? Boolean(body.isSealed) : false;
+  const pricePaid =
+    body.pricePaid !== undefined ? parseNumberOrNull(body.pricePaid) : null;
+  const purchaseDate = body.purchaseDate
+    ? String(body.purchaseDate)
+    : new Date().toISOString().slice(0, 10);
+  const purchaseSource = String(body.purchaseSource || '').trim();
+  const notes = body.notes !== undefined ? String(body.notes) : '';
+
+  const db = getDb();
+  const result = db
+    .prepare(
+      `INSERT INTO collection_items (
+        user_id, catalog_entry_id, status, title, platform_id, product_id, barcode, region, edition,
+        copy_label, is_sealed,
+        cover_url, price_paid, purchase_date, purchase_source, target_max_price,
+        estimated_value, estimated_loose, estimated_cib, estimated_new, price_updated_at,
+        purist_enabled, purist_target_language, purist_require_cib, purist_target_edition,
+        wishlist_priority, notes, tags_json
+      ) VALUES (?, ?, 'owned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.user!.id,
+      existing.catalogEntryId,
+      existing.title,
+      existing.platformId,
+      existing.productId,
+      existing.barcode,
+      existing.region,
+      existing.edition,
+      copyLabel,
+      isSealed ? 1 : 0,
+      existing.coverUrl,
+      pricePaid,
+      purchaseDate,
+      purchaseSource,
+      existing.estimatedLoose,
+      existing.estimatedCib,
+      existing.estimatedNew,
+      existing.priceUpdatedAt,
+      existing.puristEnabled ? 1 : 0,
+      existing.puristTargetLanguage,
+      existing.puristRequireCib ? 1 : 0,
+      existing.puristTargetEdition,
+      existing.wishlistPriority,
+      notes,
+      JSON.stringify(existing.tags)
+    );
+
+  const newItemId = Number(result.lastInsertRowid);
+  replaceComponents(
+    newItemId,
+    existing.components.map((c, idx) => ({
+      ...c,
+      id: undefined,
+      itemId: undefined,
+      sortOrder: idx,
+    }))
+  );
+
+  res.status(201).json({ item: loadItemWithComponents(req.user!.id, newItemId) });
+});
+
+itemsRouter.post('/:id/swap-component', (req: AuthenticatedRequest, res) => {
+  const sourceId = Number(req.params.id);
+  const targetItemId = Number(req.body?.targetItemId);
+  const sourceCompIndex = Number(req.body?.sourceComponentIndex);
+
+  if (!targetItemId || sourceId === targetItemId) {
+    res.status(400).json({ error: 'Kies een ander exemplaar om mee te ruilen.' });
+    return;
+  }
+
+  const sourceItem = loadItemWithComponents(req.user!.id, sourceId);
+  const targetItem = loadItemWithComponents(req.user!.id, targetItemId);
+  if (!sourceItem || !targetItem) {
+    res.status(404).json({ error: 'Een van beide exemplaren niet gevonden.' });
+    return;
+  }
+
+  const srcComp = sourceItem.components[sourceCompIndex];
+  if (!srcComp || !srcComp.id) {
+    res.status(400).json({ error: 'Ongeldig component geselecteerd.' });
+    return;
+  }
+
+  let targetComp =
+    req.body?.targetComponentIndex !== undefined
+      ? targetItem.components[Number(req.body.targetComponentIndex)]
+      : targetItem.components.find(
+          (c) => c.name.toLowerCase() === srcComp.name.toLowerCase()
+        ) || targetItem.components.find((c) => c.category === srcComp.category);
+
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    if (targetComp && targetComp.id) {
+      // Atomic swap of status, language, languages_included, condition, notes
+      const updateStmt = db.prepare(`
+        UPDATE item_components
+        SET status = ?, language = ?, languages_included_json = ?, condition = ?, notes = ?
+        WHERE id = ?
+      `);
+      updateStmt.run(
+        targetComp.status,
+        targetComp.language,
+        JSON.stringify(targetComp.languagesIncluded || []),
+        targetComp.condition,
+        targetComp.notes,
+        srcComp.id
+      );
+      updateStmt.run(
+        srcComp.status,
+        srcComp.language,
+        JSON.stringify(srcComp.languagesIncluded || []),
+        srcComp.condition,
+        srcComp.notes,
+        targetComp.id
+      );
+    } else {
+      // Target doesn't have a matching slot yet -> clone slot onto target and mark source missing
+      db.prepare(`
+        INSERT INTO item_components (
+          item_id, name, category, required_for_cib, status, language,
+          languages_included_json, condition, notes, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        targetItem.id,
+        srcComp.name,
+        srcComp.category,
+        srcComp.requiredForCib ? 1 : 0,
+        srcComp.status,
+        srcComp.language,
+        JSON.stringify(srcComp.languagesIncluded || []),
+        srcComp.condition,
+        srcComp.notes,
+        targetItem.components.length
+      );
+      db.prepare(`UPDATE item_components SET status = 'missing', condition = NULL WHERE id = ?`).run(
+        srcComp.id
+      );
+    }
+
+    db.prepare(`UPDATE collection_items SET updated_at = datetime('now') WHERE id IN (?, ?)`).run(
+      sourceItem.id,
+      targetItem.id
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({
+      error: `Frankenstein-wissel mislukt: ${err instanceof Error ? err.message : 'Onbekende fout'}`,
+    });
+    return;
+  }
+
+  res.json({
+    sourceItem: loadItemWithComponents(req.user!.id, sourceItem.id),
+    targetItem: loadItemWithComponents(req.user!.id, targetItem.id),
+  });
+});
+
 itemsRouter.post('/:id/move-to-collection', (req: AuthenticatedRequest, res) => {
   const itemId = Number(req.params.id);
   const existing = loadItemWithComponents(req.user!.id, itemId);
@@ -581,7 +767,6 @@ itemsRouter.post('/:id/move-to-collection', (req: AuthenticatedRequest, res) => 
   if (Array.isArray(req.body?.components)) {
     replaceComponents(itemId, req.body.components);
   } else {
-    // Flip default missing wishlist components to present when moving directly
     const flipped = existing.components.map((c) => ({
       ...c,
       status: c.status === 'missing' ? ('present' as ComponentStatus) : c.status,

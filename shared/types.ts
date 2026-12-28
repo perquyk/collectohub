@@ -106,7 +106,7 @@ export interface PuristIssue {
   currentLanguage?: LanguageCode;
 }
 
-export type CompletenessLevel = 'CIB' | 'Incompleet' | 'Loose' | 'Geen onderdelen';
+export type CompletenessLevel = 'Sealed' | 'CIB' | 'Incompleet' | 'Loose' | 'Geen onderdelen';
 
 export interface ItemEvaluation {
   completeness: CompletenessLevel;
@@ -136,6 +136,8 @@ export interface CollectionItem {
   barcode: string;
   region: RegionCode;
   edition: string;
+  copyLabel: string;
+  isSealed: boolean;
   coverUrl: string;
   pricePaid: number | null;
   purchaseDate: string | null;

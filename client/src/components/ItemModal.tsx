@@ -20,7 +20,9 @@ import { CoverArt } from './CoverArt';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Plus,
@@ -47,6 +49,14 @@ const MULTI_LANG_CHOICES: LanguageCode[] = ['EN', 'NL', 'FR', 'DE', 'ES', 'IT', 
 
 const REGIONS: RegionCode[] = ['PAL', 'NTSC-U', 'NTSC-J', 'Region-Free', 'Unknown'];
 
+const COPY_LABEL_PRESETS = [
+  'Hoofdexemplaar',
+  'Playable',
+  'Sealed',
+  'Frankenstein / Donor',
+  'Dubbel / Te koop',
+];
+
 export interface ItemDraft {
   id?: number;
   status: ItemStatus;
@@ -56,6 +66,8 @@ export interface ItemDraft {
   barcode: string;
   region: RegionCode;
   edition: string;
+  copyLabel: string;
+  isSealed: boolean;
   coverUrl: string;
   pricePaid: string;
   purchaseDate: string;
@@ -85,6 +97,8 @@ export function createDraftFromItem(item: CollectionItem): ItemDraft {
     barcode: item.barcode || '',
     region: item.region,
     edition: item.edition,
+    copyLabel: item.copyLabel || '',
+    isSealed: Boolean(item.isSealed),
     coverUrl: item.coverUrl,
     pricePaid: item.pricePaid !== null ? String(item.pricePaid) : '',
     purchaseDate: item.purchaseDate || '',
@@ -128,8 +142,11 @@ interface ItemModalProps {
   initialDraft: ItemDraft;
   platforms: Platform[];
   currency: string;
+  siblingCopies?: CollectionItem[];
   onClose: () => void;
   onSaved: (item: CollectionItem) => void;
+  onDuplicated?: (newCopy: CollectionItem) => void;
+  onSwapped?: (updatedSource: CollectionItem) => void;
   onDeleted?: (id: number) => void;
 }
 
@@ -137,8 +154,11 @@ export function ItemModal({
   initialDraft,
   platforms,
   currency,
+  siblingCopies = [],
   onClose,
   onSaved,
+  onDuplicated,
+  onSwapped,
   onDeleted,
 }: ItemModalProps) {
   const [draft, setDraft] = useState<ItemDraft>(initialDraft);
@@ -147,6 +167,7 @@ export function ItemModal({
   const [lookupMsg, setLookupMsg] = useState('');
   const [error, setError] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [swapTargetId, setSwapTargetId] = useState<number>(siblingCopies[0]?.id || 0);
 
   const selectedPlatform = useMemo(
     () => platforms.find((p) => p.id === draft.platformId),
@@ -158,6 +179,7 @@ export function ItemModal({
     return evaluateItem({
       status: draft.status,
       edition: draft.edition,
+      isSealed: draft.isSealed,
       pricePaid: num(draft.pricePaid),
       estimatedValue: num(draft.estimatedValue),
       estimatedLoose: num(draft.estimatedLoose),
@@ -397,6 +419,8 @@ export function ItemModal({
       barcode: draft.barcode.replace(/[\s-]+/g, '').trim(),
       region: draft.region,
       edition: draft.edition.trim() || 'Standard',
+      copyLabel: draft.copyLabel.trim(),
+      isSealed: draft.isSealed,
       coverUrl: draft.coverUrl.trim(),
       pricePaid: draft.pricePaid === '' ? null : Number(draft.pricePaid),
       purchaseDate: draft.purchaseDate || null,
@@ -426,6 +450,49 @@ export function ItemModal({
       onSaved(res.item);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Opslaan mislukt.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDuplicateCopy() {
+    if (!draft.id) return;
+    setError('');
+    setBusy(true);
+    try {
+      const nextLabel = draft.isSealed
+        ? 'Playable'
+        : draft.copyLabel === 'Hoofdexemplaar'
+        ? 'Frankenstein / Donor'
+        : '2e Exemplaar';
+      const res = await api.duplicateItem(draft.id, {
+        copyLabel: nextLabel,
+        isSealed: false,
+      });
+      onDuplicated?.(res.item);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kon geen extra exemplaar aanmaken.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSwapComponent(compIdx: number) {
+    if (!draft.id || !swapTargetId) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await api.swapComponent(draft.id, {
+        targetItemId: swapTargetId,
+        sourceComponentIndex: compIdx,
+      });
+      setDraft(createDraftFromItem(res.sourceItem));
+      setLookupMsg(
+        `Frankenstein-wissel uitgevoerd voor "${draft.components[compIdx]?.name}"! Beide exemplaren zijn bijgewerkt.`
+      );
+      onSwapped?.(res.sourceItem);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Wisselen mislukt.');
     } finally {
       setBusy(false);
     }
@@ -630,6 +697,23 @@ export function ItemModal({
                 </label>
 
                 <label className="field">
+                  <span className="field-label">Exemplaar-label (voor dubbels / sealed)</span>
+                  <input
+                    id="item-copy-label"
+                    className="input"
+                    list="copy-label-presets"
+                    value={draft.copyLabel}
+                    onChange={(e) => setDraft({ ...draft, copyLabel: e.target.value })}
+                    placeholder="bv. Sealed, Playable, Frankenstein / Donor"
+                  />
+                  <datalist id="copy-label-presets">
+                    {COPY_LABEL_PRESETS.map((preset) => (
+                      <option key={preset} value={preset} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="field">
                   <span className="field-label">Tags (komma-gescheiden)</span>
                   <input
                     className="input"
@@ -638,6 +722,27 @@ export function ItemModal({
                     placeholder="bv. rpg, jeugdsentiment, rommelmarkt"
                   />
                 </label>
+
+                {draft.status === 'owned' && (
+                  <div className="field" style={{ justifyContent: 'flex-end', paddingBottom: 6 }}>
+                    <label className="checkbox-row">
+                      <input
+                        id="item-is-sealed"
+                        type="checkbox"
+                        checked={draft.isSealed}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            isSealed: e.target.checked,
+                            copyLabel:
+                              e.target.checked && !prev.copyLabel ? 'Sealed' : prev.copyLabel,
+                          }))
+                        }
+                      />
+                      Sealed / Nieuw in fabrieksfolie (rekent met Nieuw-richtprijs)
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -751,6 +856,38 @@ export function ItemModal({
                 </div>
               </div>
 
+              {draft.id && siblingCopies.length > 0 && (
+                <div
+                  className="alert alert-info"
+                  style={{
+                    marginBottom: 10,
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <ArrowLeftRight size={16} />
+                    <span>
+                      <strong>Frankenstein-modus:</strong> Je bezit {siblingCopies.length + 1} exemplaren van deze game. Ruil losse onderdelen met:
+                    </span>
+                  </div>
+                  <select
+                    className="select"
+                    style={{ width: 'auto', minWidth: 210, padding: '5px 8px', fontSize: 12.5 }}
+                    value={swapTargetId}
+                    onChange={(e) => setSwapTargetId(Number(e.target.value))}
+                  >
+                    {siblingCopies.map((sib) => (
+                      <option key={sib.id} value={sib.id}>
+                        #{sib.id} · {sib.copyLabel || sib.edition} ({sib.evaluation.completeness})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="component-list">
                 {draft.components.map((comp, idx) => (
                   <div key={idx} className={`component-row status-${comp.status}`}>
@@ -847,6 +984,18 @@ export function ItemModal({
                         />
                         Vereist voor CIB
                       </label>
+                      {draft.id && siblingCopies.length > 0 && swapTargetId > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ padding: '2px 8px', fontSize: 11.5 }}
+                          disabled={busy}
+                          onClick={() => handleSwapComponent(idx)}
+                          title="Ruil dit onderdeel met het gekozen andere exemplaar (Frankenstein)"
+                        >
+                          <ArrowLeftRight size={11} /> Ruil met ander exemplaar
+                        </button>
+                      )}
                       {comp.language === 'MULTI' && (
                         <>
                           <span style={{ marginLeft: 8 }}>Talen op dit onderdeel:</span>
@@ -1019,8 +1168,8 @@ export function ItemModal({
             </label>
           </div>
 
-          <div className="modal-footer">
-            <div>
+          <div className="modal-footer" style={{ flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {draft.id && (
                 <button
                   type="button"
@@ -1029,6 +1178,18 @@ export function ItemModal({
                   disabled={busy}
                 >
                   <Trash2 size={14} /> Verwijderen
+                </button>
+              )}
+              {draft.id && draft.status === 'owned' && (
+                <button
+                  id="item-duplicate-btn"
+                  type="button"
+                  className="btn"
+                  onClick={handleDuplicateCopy}
+                  disabled={busy}
+                  title="Maak direct een extra exemplaar van deze game (bv. Playable, Sealed of Frankenstein-donor)"
+                >
+                  <Copy size={14} /> Extra exemplaar
                 </button>
               )}
             </div>

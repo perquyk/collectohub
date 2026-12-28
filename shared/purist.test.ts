@@ -154,3 +154,38 @@ test('Full English CIB satisfies Purist goal and uses CIB price', () => {
   assert.equal(result.effectiveEstimatedValue, 62);
   assert.equal(result.profitLoss, 22);
 });
+
+test('Sealed copy evaluates as Sealed and uses estimatedNew price', () => {
+  const result = evaluateItem({
+    status: 'owned',
+    edition: 'Black Label',
+    isSealed: true,
+    pricePaid: 120,
+    estimatedValue: null,
+    estimatedLoose: 28,
+    estimatedCib: 62,
+    estimatedNew: 185,
+    puristEnabled: true,
+    puristTargetLanguage: 'EN',
+    puristRequireCib: true,
+    puristTargetEdition: '',
+    components: [
+      {
+        name: 'Front Cover',
+        category: 'cover',
+        requiredForCib: true,
+        status: 'present',
+        language: 'EN',
+        languagesIncluded: [],
+        condition: 'mint',
+        notes: '',
+        sortOrder: 0,
+      },
+    ],
+  });
+
+  assert.equal(result.completeness, 'Sealed');
+  assert.equal(result.puristSatisfied, true);
+  assert.equal(result.effectiveEstimatedValue, 185);
+  assert.equal(result.profitLoss, 65);
+});
