@@ -1,0 +1,35 @@
+services:
+  collectohub:
+    image: ghcr.io/perquyk/collectohub:latest
+    container_name: collectohub
+    restart: unless-stopped
+    ports:
+      # Geen reverse proxy nodig: rechtstreeks bereikbaar op http://<proxmox-lxc-ip>:3000
+      - "${PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/data
+      # Laat op false voor direct HTTP-gebruik in je LAN / Proxmox LXC zonder Nginx Proxy Manager.
+      # Zet enkel op true als je later toch HTTPS (bv. reverse proxy / Tailscale Serve) gebruikt.
+      - COOKIE_SECURE=false
+    volumes:
+      # SQLite database (collectohub.db) + gecachete cover art (/data/covers)
+      - ./data:/data
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: collectohub-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Optioneel: als je GHCR image private is, mount je docker config na `docker login ghcr.io`:
+      # - /root/.docker/config.json:/config.json:ro
+    environment:
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_LABEL_ENABLE=true
+      # Controleert elke 5 minuten (300s) of er een nieuwe build op ghcr.io staat
+      - WATCHTOWER_POLL_INTERVAL=300
+      - TZ=Europe/Brussels
