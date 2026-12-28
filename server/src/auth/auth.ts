@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb } from '../db/database.js';
 import {
-  COOKIE_SECURE,
+  COOKIE_SECURE_MODE,
   SESSION_COOKIE_NAME,
   SESSION_TTL_DAYS,
 } from '../config.js';
@@ -11,6 +11,13 @@ import type { LanguageCode, UserProfile, UserRole } from '../../../shared/types.
 export interface AuthenticatedRequest extends Request {
   user?: UserProfile;
   sessionToken?: string;
+}
+
+function shouldUseSecureCookie(req?: Request): boolean {
+  if (COOKIE_SECURE_MODE === 'true') return true;
+  if (COOKIE_SECURE_MODE === 'false') return false;
+  if (!req) return false;
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
 }
 
 export function hashPassword(password: string): string {
@@ -54,21 +61,21 @@ export function createSession(userId: number): { token: string; expiresAt: strin
   return { token, expiresAt };
 }
 
-export function setSessionCookie(res: Response, token: string): void {
+export function setSessionCookie(res: Response, token: string, req?: Request): void {
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: COOKIE_SECURE,
+    secure: shouldUseSecureCookie(req),
     maxAge: SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
     path: '/',
   });
 }
 
-export function clearSessionCookie(res: Response): void {
+export function clearSessionCookie(res: Response, req?: Request): void {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: COOKIE_SECURE,
+    secure: shouldUseSecureCookie(req),
     path: '/',
   });
 }

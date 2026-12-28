@@ -15,6 +15,7 @@ import { backupRouter } from './routes/backup.js';
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
   app.use(cookieParser());
 

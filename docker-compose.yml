@@ -4,15 +4,14 @@ services:
     container_name: collectohub
     restart: unless-stopped
     ports:
-      # Geen reverse proxy nodig: rechtstreeks bereikbaar op http://<proxmox-lxc-ip>:3000
+      # Bereikbaar op http://10.0.0.160:3000 én via Nginx Proxy Manager (npm.perquyk.org)
       - "${PORT:-3000}:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
       - DATA_DIR=/data
-      # Laat op false voor direct HTTP-gebruik in je LAN / Proxmox LXC zonder Nginx Proxy Manager.
-      # Zet enkel op true als je later toch HTTPS (bv. reverse proxy / Tailscale Serve) gebruikt.
-      - COOKIE_SECURE=false
+      # 'auto' gebruikt Secure cookies via HTTPS (achter Nginx Proxy Manager) en staat ook direct HTTP op 10.0.0.160:3000 toe.
+      - COOKIE_SECURE=auto
     volumes:
       # SQLite database (collectohub.db) + gecachete cover art (/data/covers)
       - ./data:/data

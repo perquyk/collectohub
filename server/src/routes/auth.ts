@@ -58,7 +58,7 @@ authRouter.post('/setup', (req, res) => {
 
   const userId = Number(result.lastInsertRowid);
   const { token } = createSession(userId);
-  setSessionCookie(res, token);
+  setSessionCookie(res, token, req);
 
   const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
   res.status(201).json({ user: mapUserRow(userRow) });
@@ -83,7 +83,7 @@ authRouter.post('/login', (req, res) => {
   }
 
   const { token } = createSession(Number(userRow.id));
-  setSessionCookie(res, token);
+  setSessionCookie(res, token, req);
   res.json({ user: mapUserRow(userRow) });
 });
 
@@ -138,7 +138,7 @@ authRouter.post('/register', (req, res) => {
   db.prepare('UPDATE invites SET used_by = ? WHERE id = ?').run(userId, Number(invite.id));
 
   const { token } = createSession(userId);
-  setSessionCookie(res, token);
+  setSessionCookie(res, token, req);
 
   const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
   res.status(201).json({ user: mapUserRow(userRow) });
@@ -149,7 +149,7 @@ authRouter.post('/logout', requireAuth, (req: AuthenticatedRequest, res) => {
   if (req.sessionToken) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sessionToken);
   }
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 

@@ -9,8 +9,8 @@ export const COVERS_DIR = path.join(DATA_DIR, 'covers');
 export const SESSION_COOKIE_NAME = 'collectohub_session';
 export const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
 
-// Allow HTTP cookies on LAN / Proxmox LXC without reverse proxy unless explicitly forced
-export const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true';
+// 'auto' sets Secure cookies on HTTPS (e.g. behind Nginx Proxy Manager) and allows HTTP on LAN IP (10.0.0.160:3000)
+export const COOKIE_SECURE_MODE = (process.env.COOKIE_SECURE || 'auto').toLowerCase();
 
 export function ensureDataDirectories(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
