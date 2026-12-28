@@ -1,33 +1,40 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { formatCurrency } from '@shared/purist';
 import {
   LANGUAGE_LABELS,
   type CatalogEntry,
+  type ItemComponent,
   type ItemStatus,
   type LanguageCode,
   type LookupResult,
   type Platform,
+  type PreservationRelease,
 } from '@shared/types';
 import { CoverArt } from './CoverArt';
 import { buildComponentsFromPlatform, type ItemDraft } from './ItemModal';
 import {
+  AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
   Database,
+  Disc,
   ExternalLink,
   Plus,
+  RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 
 const EXAMPLE_IDS = [
-  { code: 'SLES-03936', label: 'Digimon World 2003 (PS1 PAL)' },
-  { code: 'SLES-03936-FR', label: 'Digimon World 2003 (FR)' },
-  { code: 'SCES-00867', label: 'Final Fantasy VII (PS1)' },
+  { code: 'SLES-03936', label: 'Digimon World 2003 (Multi-5)' },
+  { code: 'SLES-01506', label: 'MGS1 France (Single FR!)' },
+  { code: 'SLES-01370', label: 'MGS1 PAL (2 Discs)' },
+  { code: 'SCES-00867', label: 'Final Fantasy VII (3 Discs)' },
   { code: 'SNSP-ZL-UKV', label: 'Zelda ALttP (SNES UKV)' },
-  { code: 'NUS-P-NZLP-EUR', label: 'Ocarina of Time (N64)' },
-  { code: 'DOL-P-GALE-EUR', label: 'Smash Bros. Melee (GC)' },
+  { code: 'DOL-P-GZLP-EUR', label: 'Wind Waker (GC Multi-5)' },
 ];
 
 interface LookupViewProps {
@@ -45,23 +52,60 @@ export function LookupView({
 }: LookupViewProps) {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
+  const [targetLang, setTargetLang] = useState<LanguageCode>(defaultPuristLanguage || 'EN');
   const [result, setResult] = useState<LookupResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncedCount, setSyncedCount] = useState<number | null>(null);
+  const [syncMessage, setSyncMessage] = useState('');
   const [error, setError] = useState('');
   const [cachingCover, setCachingCover] = useState(false);
 
-  async function runSearch(q: string) {
+  useEffect(() => {
+    api
+      .getPreservationStatus()
+      .then((res) => setSyncedCount(res.totalEntries))
+      .catch(() => {});
+  }, []);
+
+  async function runSearch(q: string, overrideLang?: LanguageCode) {
     const trimmed = q.trim();
     if (!trimmed) return;
     setLoading(true);
     setError('');
     try {
-      const data = await api.lookup(trimmed, platformFilter || undefined);
+      const data = await api.lookup(
+        trimmed,
+        platformFilter || undefined,
+        overrideLang || targetLang
+      );
       setResult(data);
+      setSyncedCount(data.preservationSyncedCount);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lookup mislukt.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleQuickSyncPrimary() {
+    setSyncing(true);
+    setError('');
+    setSyncMessage('Redump & No-Intro databases worden gedownload voor PlayStation en Nintendo Home...');
+    try {
+      const res = await api.syncPreservation({ preset: 'primary' });
+      setSyncedCount(res.totalEntries);
+      setSyncMessage(
+        `Klaar! ${res.totalEntries.toLocaleString('nl-BE')} officiële Redump/No-Intro releases lokaal geïndexeerd.`
+      );
+      if (query.trim()) {
+        await runSearch(query);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync mislukt.');
+      setSyncMessage('');
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -82,6 +126,105 @@ export function LookupView({
     } finally {
       setCachingCover(false);
     }
+  }
+
+  async function openFromPreservationRelease(rel: PreservationRelease, status: ItemStatus) {
+    const plat = platforms.find((p) => p.id === rel.platformId);
+    const coverUrl = await prepareCover(result?.onlineCandidates[0]?.coverUrl);
+
+    const discLang: LanguageCode =
+      rel.languages.length >= 2 ? 'MULTI' : rel.languages[0] || 'EN';
+    const boxLang: LanguageCode =
+      rel.regionLabel.toLowerCase() === 'france'
+        ? 'FR'
+        : rel.regionLabel.toLowerCase() === 'germany'
+        ? 'DE'
+        : rel.regionLabel.toLowerCase() === 'netherlands'
+        ? 'NL'
+        : rel.regionLabel.toLowerCase() === 'spain'
+        ? 'ES'
+        : rel.regionLabel.toLowerCase() === 'italy'
+        ? 'IT'
+        : rel.regionLabel.toLowerCase() === 'japan'
+        ? 'JP'
+        : 'EN';
+
+    // Build disc components accurately based on totalDiscs (e.g. Disc 1, Disc 2, Disc 3)
+    const baseComps = buildComponentsFromPlatform(plat, boxLang, status);
+    const finalComps: ItemComponent[] = [];
+
+    if (rel.totalDiscs > 1) {
+      for (let d = 1; d <= rel.totalDiscs; d++) {
+        const sibling = rel.siblingDiscs.find((s) => s.discNumber === d);
+        finalComps.push({
+          name: `Disc ${d}${sibling?.serial ? ` (${sibling.serial})` : ''}`,
+          category: 'media',
+          requiredForCib: true,
+          status: status === 'wishlist' ? 'missing' : 'present',
+          language: discLang,
+          languagesIncluded: rel.languages,
+          condition: status === 'wishlist' ? null : 'good',
+          notes: '',
+          sortOrder: d - 1,
+        });
+      }
+      baseComps
+        .filter((c) => c.category !== 'media')
+        .forEach((c) => finalComps.push({ ...c, sortOrder: finalComps.length }));
+    } else {
+      baseComps.forEach((c) => {
+        if (c.category === 'media') {
+          finalComps.push({
+            ...c,
+            language: discLang,
+            languagesIncluded: rel.languages,
+          });
+        } else {
+          finalComps.push(c);
+        }
+      });
+    }
+
+    // Add bonus disc slot (default missing so user can tick if present) when detected
+    for (const bonus of rel.relatedBonusOrDemo.filter((b) => b.kind === 'bonus').slice(0, 1)) {
+      finalComps.push({
+        name: `Bonus Disc (${bonus.serial || 'Extra'})`,
+        category: 'insert',
+        requiredForCib: false,
+        status: 'missing',
+        language: discLang,
+        languagesIncluded: rel.languages,
+        condition: null,
+        notes: bonus.fullName,
+        sortOrder: finalComps.length,
+      });
+    }
+
+    onStartDraft({
+      status,
+      title: rel.cleanTitle,
+      platformId: rel.platformId,
+      productId: rel.serial,
+      region: rel.region !== 'Unknown' ? rel.region : 'PAL',
+      edition: 'Black Label / Standard',
+      coverUrl,
+      pricePaid: '',
+      purchaseDate: new Date().toISOString().slice(0, 10),
+      purchaseSource: '',
+      targetMaxPrice: '',
+      estimatedValue: '',
+      estimatedLoose: '',
+      estimatedCib: '',
+      estimatedNew: '',
+      puristEnabled: true,
+      puristTargetLanguage: targetLang,
+      puristRequireCib: true,
+      puristTargetEdition: '',
+      wishlistPriority: 2,
+      notes: `${rel.source}: ${rel.fullName} · ${rel.languageSummary}`,
+      tagsText: '',
+      components: finalComps,
+    });
   }
 
   async function openFromCatalogEntry(entry: CatalogEntry, status: ItemStatus) {
@@ -131,7 +274,7 @@ export function LookupView({
       estimatedCib: entry.estimatedCibEur !== null ? String(entry.estimatedCibEur) : '',
       estimatedNew: entry.estimatedNewEur !== null ? String(entry.estimatedNewEur) : '',
       puristEnabled: true,
-      puristTargetLanguage: defaultPuristLanguage,
+      puristTargetLanguage: targetLang,
       puristRequireCib: true,
       puristTargetEdition: '',
       wishlistPriority: 2,
@@ -148,13 +291,14 @@ export function LookupView({
     const coverUrl = await prepareCover(candidate.coverUrl);
     const pid = candidate.platformId || result?.parsed.platformId || platforms[0]?.id || 'ps1';
     const plat = platforms.find((p) => p.id === pid);
-    const boxLang = result?.parsed.probableBoxLanguage || defaultPuristLanguage;
+    const boxLang = result?.parsed.probableBoxLanguage || targetLang;
     onStartDraft({
       status,
       title: candidate.title,
       platformId: pid,
       productId: result?.parsed.recognized ? result.parsed.normalizedId : '',
-      region: result?.parsed.region && result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
+      region:
+        result?.parsed.region && result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
       edition: 'Standard',
       coverUrl,
       pricePaid: '',
@@ -166,7 +310,7 @@ export function LookupView({
       estimatedCib: '',
       estimatedNew: '',
       puristEnabled: true,
-      puristTargetLanguage: defaultPuristLanguage,
+      puristTargetLanguage: targetLang,
       puristRequireCib: true,
       puristTargetEdition: '',
       wishlistPriority: 2,
@@ -207,7 +351,7 @@ export function LookupView({
       estimatedCib: '',
       estimatedNew: '',
       puristEnabled: true,
-      puristTargetLanguage: defaultPuristLanguage,
+      puristTargetLanguage: targetLang,
       puristRequireCib: true,
       puristTargetEdition: '',
       wishlistPriority: 2,
@@ -225,14 +369,44 @@ export function LookupView({
     <section>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Product ID & Catalogus Lookup</h1>
+          <h1 className="page-title">Pre-Buy Check & Product ID Lookup</h1>
           <p className="page-subtitle">
-            Vul een serial/productcode (bv. <span className="mono">SLES-03936</span>,{' '}
-            <span className="mono">SNSP-ZL-UKV</span>, <span className="mono">DOL-P-GALE-EUR</span>) of
-            speltitel in om direct regio, taal, verwachte CIB-componenten en cover art te zien.
+            Check vóór aankoop of een disc/cartridge écht <strong>Multi-5 / Multi-3 / Single-lang</strong> is,
+            hoeveel discs erbij horen, en welke extra&apos;s of cover art bekend zijn.
           </p>
         </div>
+        <div className="header-actions">
+          {syncedCount !== null && syncedCount > 0 ? (
+            <span className="badge badge-ok" style={{ padding: '6px 11px', fontSize: 12 }}>
+              <Database size={13} /> {syncedCount.toLocaleString('nl-BE')} Redump/No-Intro releases lokaal
+            </span>
+          ) : (
+            <button
+              id="quick-sync-preservation-btn"
+              type="button"
+              className="btn btn-primary"
+              disabled={syncing}
+              onClick={handleQuickSyncPrimary}
+            >
+              <RefreshCw size={14} />{' '}
+              {syncing ? 'Databases syncen...' : 'Sync Redump & No-Intro (PS + Nintendo)'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {syncedCount === 0 && !syncing && (
+        <div className="alert alert-info" style={{ marginBottom: 16, justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div>
+            <strong>Tip voor Pre-Buy taalchecks:</strong> Synchroniseer eenmalig de gratis Redump &amp; No-Intro databases (PlayStation 1–3, PSP, NES, SNES, N64, GameCube, Wii, Switch) om voor tienduizenden Product IDs exact te zien of de disc Multi-5, Multi-3 of Single-lang is.
+          </div>
+          <button type="button" className="btn btn-sm btn-primary" onClick={handleQuickSyncPrimary}>
+            <RefreshCw size={13} /> Nu synchroniseren
+          </button>
+        </div>
+      )}
+
+      {syncMessage && <div className="alert alert-ok" style={{ marginBottom: 16 }}>{syncMessage}</div>}
 
       <div className="panel" style={{ marginBottom: 20 }}>
         <form onSubmit={handleSubmit} className="toolbar" style={{ marginBottom: 12 }}>
@@ -243,7 +417,7 @@ export function LookupView({
               className="input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Typ Product ID (SLES-03936, NUS-P-NZLP-EUR...) of titel (Digimon World 2003)..."
+              placeholder="Typ Product ID (SLES-03936, SLES-01506, DOL-P-GZLP-EUR...) of speltitel..."
             />
           </div>
           <select
@@ -258,8 +432,24 @@ export function LookupView({
               </option>
             ))}
           </select>
+          <select
+            className="select"
+            value={targetLang}
+            onChange={(e) => {
+              const nextLang = e.target.value as LanguageCode;
+              setTargetLang(nextLang);
+              if (query.trim()) runSearch(query, nextLang);
+            }}
+            title="Gewenste speel-/purist-taal voor Pre-Buy Check"
+          >
+            {(['EN', 'NL', 'FR', 'DE', 'ES', 'IT', 'JP'] as LanguageCode[]).map((l) => (
+              <option key={l} value={l}>
+                Check taal: {l}
+              </option>
+            ))}
+          </select>
           <button id="lookup-submit-btn" type="submit" className="btn btn-primary" disabled={loading}>
-            <Search size={15} /> {loading ? 'Zoeken...' : 'Opzoeken'}
+            <Search size={15} /> {loading ? 'Zoeken...' : 'Check'}
           </button>
         </form>
 
@@ -286,12 +476,179 @@ export function LookupView({
 
       {result && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Pre-Buy Verdict Banner */}
+          {result.preBuyVerdict && (
+            <div
+              className={`panel`}
+              style={{
+                borderLeft: `5px solid ${
+                  result.preBuyVerdict.status === 'safe'
+                    ? 'var(--ok)'
+                    : result.preBuyVerdict.status === 'warning'
+                    ? 'var(--danger)'
+                    : 'var(--warn)'
+                }`,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {result.preBuyVerdict.status === 'safe' ? (
+                    <ShieldCheck size={24} style={{ color: 'var(--ok)', flexShrink: 0 }} />
+                  ) : result.preBuyVerdict.status === 'warning' ? (
+                    <ShieldAlert size={24} style={{ color: 'var(--danger)', flexShrink: 0 }} />
+                  ) : (
+                    <AlertTriangle size={24} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+                  )}
+                  <div>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)' }}>
+                      Pre-Buy Check ({result.preBuyVerdict.sourceLabel})
+                    </div>
+                    <h2 style={{ margin: '2px 0 0', fontSize: 17, fontWeight: 800 }}>
+                      {result.preBuyVerdict.headline}
+                    </h2>
+                  </div>
+                </div>
+                <div className="badge-row">
+                  <span
+                    className={`badge ${
+                      result.preBuyVerdict.status === 'safe'
+                        ? 'badge-ok'
+                        : result.preBuyVerdict.status === 'warning'
+                        ? 'badge-danger'
+                        : 'badge-warn'
+                    }`}
+                    style={{ fontSize: 12.5, padding: '4px 10px' }}
+                  >
+                    {result.preBuyVerdict.languageBadge}
+                  </span>
+                  <span className="badge badge-info" style={{ fontSize: 12.5, padding: '4px 10px' }}>
+                    <Disc size={12} /> {result.preBuyVerdict.discCount} disc
+                    {result.preBuyVerdict.discCount > 1 ? 's' : ''}
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ margin: '0 0 10px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                {result.preBuyVerdict.detail}
+              </p>
+
+              {result.preBuyVerdict.bonusOrDemoNotes.length > 0 && (
+                <div className="alert alert-warn" style={{ flexDirection: 'column', gap: 4 }}>
+                  <strong>Let op doos-inhoud / extra discs:</strong>
+                  <ul style={{ margin: '2px 0 0 18px', padding: 0, fontSize: 12.5 }}>
+                    {result.preBuyVerdict.bonusOrDemoNotes.map((note, idx) => (
+                      <li key={idx}>{note}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Preservation Database Matches (Redump / No-Intro) */}
+          {result.preservationMatches.length > 0 && (
+            <div className="panel">
+              <div className="panel-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Disc size={17} style={{ color: 'var(--accent)' }} />
+                  <h2 className="panel-title">
+                    Redump / No-Intro Releases ({result.preservationMatches.length})
+                  </h2>
+                </div>
+                <span className="field-hint">
+                  Vergelijk regionale serials om te zien welke versie jouw gewenste taal bevat.
+                </span>
+              </div>
+
+              <div className="purist-list">
+                {result.preservationMatches.map((rel) => {
+                  const plat = platforms.find((p) => p.id === rel.platformId);
+                  const hasTarget = rel.languages.includes(targetLang);
+                  return (
+                    <div key={rel.id} className="issue-item" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '12px 14px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                            {rel.cleanTitle}{' '}
+                            {rel.regionLabel && (
+                              <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                                ({rel.regionLabel})
+                              </span>
+                            )}
+                          </div>
+                          <div className="badge-row" style={{ marginTop: 5 }}>
+                            <span className="badge badge-neutral">{rel.source}</span>
+                            <span className="badge badge-neutral">{plat?.shortName || rel.platformId}</span>
+                            {rel.serial && <span className="badge badge-neutral mono">{rel.serial}</span>}
+                            <span
+                              className={`badge ${
+                                hasTarget
+                                  ? 'badge-ok'
+                                  : rel.languages.length > 0
+                                  ? 'badge-danger'
+                                  : 'badge-warn'
+                              }`}
+                            >
+                              {rel.languageSummary}
+                            </span>
+                            <span className="badge badge-info">
+                              {rel.totalDiscs} disc{rel.totalDiscs > 1 ? 's' : ''}
+                            </span>
+                            {rel.isDemo && <span className="badge badge-accent">Demo Disc</span>}
+                            {rel.isBonus && <span className="badge badge-accent">Bonus Disc</span>}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={cachingCover}
+                            onClick={() => openFromPreservationRelease(rel, 'owned')}
+                          >
+                            <Plus size={13} /> Collectie
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={cachingCover}
+                            onClick={() => openFromPreservationRelease(rel, 'wishlist')}
+                          >
+                            <BookmarkPlus size={13} /> Wishlist
+                          </button>
+                        </div>
+                      </div>
+
+                      {rel.siblingDiscs.length > 1 && (
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          <strong>Alle discs in deze set:</strong>{' '}
+                          {rel.siblingDiscs
+                            .map((s) => `Disc ${s.discNumber}: ${s.serial || '?'}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+
+                      {rel.relatedBonusOrDemo.length > 0 && (
+                        <div style={{ fontSize: 12, color: 'var(--warn)' }}>
+                          <strong>Bekende Demo/Bonus-discs bij deze titel:</strong>{' '}
+                          {rel.relatedBonusOrDemo
+                            .map((b) => `${b.fullName}${b.serial ? ` [${b.serial}]` : ''}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Serial Decoder Card */}
           <div className="panel">
             <div className="panel-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Sparkles size={17} style={{ color: 'var(--accent)' }} />
-                <h2 className="panel-title">Serial / Product ID Analyse</h2>
+                <h2 className="panel-title">Serial Analyse & Verificatie-links</h2>
                 {result.parsed.recognized ? (
                   <span className="badge badge-ok">Herkend</span>
                 ) : (
@@ -338,7 +695,7 @@ export function LookupView({
                   </div>
                 </div>
                 <div className="metric-card" style={{ padding: '10px 12px' }}>
-                  <div className="metric-label">Verwachte doos/cover-taal</div>
+                  <div className="metric-label">Cover / Doos-taal</div>
                   <div style={{ fontWeight: 700, fontSize: 15, marginTop: 2 }}>
                     {LANGUAGE_LABELS[result.parsed.probableBoxLanguage]}
                   </div>
@@ -381,7 +738,7 @@ export function LookupView({
                   href={link.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn btn-sm"
+                  className={`btn btn-sm ${link.kind === 'box' || link.kind === 'database' ? '' : ''}`}
                 >
                   {link.label} <ExternalLink size={12} />
                 </a>
@@ -396,7 +753,7 @@ export function LookupView({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Database size={17} style={{ color: 'var(--ok)' }} />
                   <h2 className="panel-title">
-                    Catalogusmatches ({result.catalogMatches.length})
+                    Eigen & Vooringeladen Catalogus ({result.catalogMatches.length})
                   </h2>
                 </div>
               </div>

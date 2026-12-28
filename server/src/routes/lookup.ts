@@ -5,13 +5,18 @@ import { Router } from 'express';
 import multer from 'multer';
 import { getDb } from '../db/database.js';
 import { COVERS_DIR, ensureDataDirectories } from '../config.js';
-import { requireAuth } from '../auth/auth.js';
+import { requireAuth, type AuthenticatedRequest } from '../auth/auth.js';
 import {
   cacheRemoteCover,
   lookupPriceCharting,
   mapCatalogRow,
   performLookup,
 } from '../services/lookupService.js';
+import {
+  getPreservationSyncStatuses,
+  PRESERVATION_SOURCES,
+  syncPreservationPlatform,
+} from '../services/preservationSync.js';
 import { normalizeSerial } from '../services/serialParser.js';
 
 export const lookupRouter = Router();
@@ -43,15 +48,58 @@ lookupRouter.get('/covers/:filename', (req, res) => {
   res.sendFile(fullPath);
 });
 
-lookupRouter.get('/lookup', requireAuth, async (req, res) => {
+lookupRouter.get('/lookup', requireAuth, async (req: AuthenticatedRequest, res) => {
   const q = String(req.query.q || '').trim();
   const platform = req.query.platform ? String(req.query.platform) : undefined;
+  const targetLang = String(
+    req.query.targetLang || req.user?.defaultPuristLanguage || 'EN'
+  ).toUpperCase();
   if (!q) {
     res.status(400).json({ error: 'Geef een Product ID of speltitel op.' });
     return;
   }
-  const result = await performLookup(q, platform);
+  const result = await performLookup(q, platform, targetLang as any);
   res.json(result);
+});
+
+lookupRouter.get('/preservation/status', requireAuth, (_req, res) => {
+  const statuses = getPreservationSyncStatuses();
+  const totalEntries = statuses.reduce((sum, s) => sum + s.entryCount, 0);
+  res.json({ statuses, totalEntries });
+});
+
+lookupRouter.post('/preservation/sync', requireAuth, async (req, res) => {
+  const preset = req.body?.preset;
+  let platformIds: string[] = Array.isArray(req.body?.platformIds)
+    ? req.body.platformIds.map((p: unknown) => String(p))
+    : [];
+
+  if (platformIds.length === 0) {
+    if (preset === 'all') {
+      platformIds = PRESERVATION_SOURCES.map((s) => s.platformId);
+    } else {
+      platformIds = PRESERVATION_SOURCES.filter((s) => s.primaryGroup).map((s) => s.platformId);
+    }
+  }
+
+  const synced: Array<{ platformId: string; source: string; entryCount: number }> = [];
+  const failed: Array<{ platformId: string; error: string }> = [];
+
+  for (const pid of platformIds) {
+    try {
+      const info = await syncPreservationPlatform(pid);
+      synced.push(info);
+    } catch (err) {
+      failed.push({
+        platformId: pid,
+        error: err instanceof Error ? err.message : 'Sync mislukt',
+      });
+    }
+  }
+
+  const statuses = getPreservationSyncStatuses();
+  const totalEntries = statuses.reduce((sum, s) => sum + s.entryCount, 0);
+  res.json({ ok: failed.length === 0, synced, failed, statuses, totalEntries });
 });
 
 lookupRouter.get('/lookup/pricecharting', requireAuth, async (req, res) => {

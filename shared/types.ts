@@ -194,9 +194,57 @@ export interface ParsedSerialInfo {
   notes: string[];
 }
 
+export interface PreservationRelease {
+  id: number;
+  source: string;
+  platformId: string;
+  serial: string;
+  shortCode: string;
+  fullName: string;
+  cleanTitle: string;
+  regionLabel: string;
+  region: RegionCode;
+  languages: LanguageCode[];
+  languageTier: 'multi' | 'single' | 'unknown';
+  languageSummary: string;
+  discNumber: number | null;
+  totalDiscs: number;
+  siblingDiscs: Array<{ serial: string; discNumber: number | null; fullName: string }>;
+  relatedBonusOrDemo: Array<{ serial: string; fullName: string; kind: 'demo' | 'bonus' }>;
+  isDemo: boolean;
+  isBonus: boolean;
+  releaseYear: number | null;
+  publisher: string;
+  developer: string;
+}
+
+export interface PreBuyVerdict {
+  status: 'safe' | 'warning' | 'check';
+  targetLanguage: LanguageCode;
+  headline: string;
+  detail: string;
+  languageBadge: string;
+  discCount: number;
+  hasBonusOrDemoHint: boolean;
+  bonusOrDemoNotes: string[];
+  sourceLabel: string;
+}
+
+export interface PreservationSyncStatus {
+  platformId: string;
+  platformName: string;
+  source: string;
+  available: boolean;
+  entryCount: number;
+  syncedAt: string | null;
+}
+
 export interface LookupResult {
   query: string;
   parsed: ParsedSerialInfo;
+  preBuyVerdict: PreBuyVerdict | null;
+  preservationMatches: PreservationRelease[];
+  preservationSyncedCount: number;
   catalogMatches: CatalogEntry[];
   onlineCandidates: Array<{
     title: string;
@@ -210,7 +258,7 @@ export interface LookupResult {
   externalLinks: Array<{
     label: string;
     url: string;
-    kind: 'price' | 'database' | 'marketplace';
+    kind: 'price' | 'database' | 'marketplace' | 'box';
   }>;
 }
 

@@ -4,11 +4,17 @@ import path from 'node:path';
 import { getDb } from '../db/database.js';
 import { COVERS_DIR, ensureDataDirectories } from '../config.js';
 import { normalizeSerial, parseProductId } from './serialParser.js';
+import {
+  formatLanguageSummary,
+  queryPreservationReleases,
+} from './preservationSync.js';
 import type {
   CatalogEntry,
   ComponentTemplate,
   LanguageCode,
   LookupResult,
+  PreBuyVerdict,
+  PreservationRelease,
   RegionCode,
 } from '../../../shared/types.js';
 
@@ -58,34 +64,193 @@ function getSetting(key: string): string {
   return row?.value || '';
 }
 
-function buildExternalLinks(query: string, titleHint?: string, platformName?: string | null) {
+function buildExternalLinks(
+  query: string,
+  titleHint?: string,
+  platformId?: string | null,
+  platformName?: string | null,
+  serialHint?: string
+) {
   const searchTerm = encodeURIComponent(
     [titleHint || query, platformName || ''].filter(Boolean).join(' ')
   );
-  const rawQuery = encodeURIComponent(query);
+  const titleOnly = encodeURIComponent(titleHint || query);
+  const serialOrQuery = encodeURIComponent(serialHint || query);
 
-  return [
+  const links: LookupResult['externalLinks'] = [
+    {
+      label: 'Redump (Disc Talen & Serial)',
+      url: `http://redump.org/discs/quicksearch/${serialOrQuery}/`,
+      kind: 'database',
+    },
+    {
+      label: 'MobyGames (Doos-inhoud & Releases)',
+      url: `https://www.mobygames.com/search/?q=${titleOnly}&type=game`,
+      kind: 'box',
+    },
+    {
+      label: 'RetroPlace (Edities & Scans)',
+      url: `https://www.retroplace.com/en/games?q=${titleOnly}`,
+      kind: 'box',
+    },
+  ];
+
+  if (platformId === 'ps1' || platformId === 'ps2' || platformId === 'psp') {
+    links.splice(1, 0, {
+      label: 'PSXDataCenter (Scans & Inhoud)',
+      url: `https://www.google.com/search?q=site%3Apsxdatacenter.com+${serialOrQuery}`,
+      kind: 'box',
+    });
+  } else if (platformId && ['gc', 'wii', 'wiiu', 'nds', '3ds', 'switch', 'ps3'].includes(platformId)) {
+    const tdbSection =
+      platformId === 'gc' || platformId === 'wii'
+        ? 'Wii'
+        : platformId === 'wiiu'
+        ? 'WiiU'
+        : platformId === 'ps3'
+        ? 'PS3'
+        : platformId === 'switch'
+        ? 'Switch'
+        : platformId === '3ds'
+        ? '3DS'
+        : 'DS';
+    links.splice(1, 0, {
+      label: `GameTDB (${tdbSection} Covers & Talen)`,
+      url: `https://www.gametdb.com/${tdbSection}/Search?title=${titleOnly}`,
+      kind: 'box',
+    });
+  }
+
+  links.push(
     {
       label: 'PriceCharting (Richtprijzen)',
       url: `https://www.pricecharting.com/search-products?q=${searchTerm}&type=prices`,
-      kind: 'price' as const,
+      kind: 'price',
     },
     {
       label: 'eBay Verkocht (EU)',
       url: `https://www.ebay.nl/sch/i.html?_nkw=${searchTerm}&LH_Complete=1&LH_Sold=1`,
-      kind: 'price' as const,
+      kind: 'price',
     },
     {
       label: 'Vinted',
       url: `https://www.vinted.be/catalog?search_text=${searchTerm}`,
-      kind: 'marketplace' as const,
-    },
-    {
-      label: 'RetroPlace / Serial Info',
-      url: `https://www.retroplace.com/en/games?q=${rawQuery}`,
-      kind: 'database' as const,
-    },
-  ];
+      kind: 'marketplace',
+    }
+  );
+
+  return links;
+}
+
+function buildPreBuyVerdict(
+  targetLanguage: LanguageCode,
+  preservationMatches: PreservationRelease[],
+  catalogMatches: CatalogEntry[]
+): PreBuyVerdict | null {
+  const topPres = preservationMatches[0];
+  const topCat = catalogMatches[0];
+
+  if (!topPres && !topCat) return null;
+
+  const langs: LanguageCode[] = topPres
+    ? topPres.languages
+    : topCat
+    ? topCat.discLanguages
+    : [];
+
+  const tier: 'multi' | 'single' | 'unknown' = topPres
+    ? topPres.languageTier
+    : langs.length >= 2
+    ? 'multi'
+    : langs.length === 1
+    ? 'single'
+    : 'unknown';
+
+  const languageBadge = formatLanguageSummary(langs, tier);
+  const discCountFromCatalog = topCat
+    ? Math.max(1, topCat.expectedComponents.filter((c) => c.category === 'media').length)
+    : 1;
+  const discCount = Math.max(topPres?.totalDiscs || 1, discCountFromCatalog);
+
+  const bonusOrDemoNotes: string[] = [];
+  if (topPres && topPres.relatedBonusOrDemo.length > 0) {
+    for (const rel of topPres.relatedBonusOrDemo.slice(0, 3)) {
+      bonusOrDemoNotes.push(
+        `${rel.kind === 'bonus' ? 'Bonus-disc' : 'Demo-disc'} bekend in ${topPres.source}: ${rel.fullName}${
+          rel.serial ? ` (${rel.serial})` : ''
+        }`
+      );
+    }
+  }
+  if (topCat) {
+    const extras = topCat.expectedComponents.filter(
+      (c) =>
+        c.category === 'insert' ||
+        /demo|bonus|kaart|map|soundtrack|artbook|poster/i.test(c.name)
+    );
+    for (const ex of extras) {
+      if (!bonusOrDemoNotes.some((n) => n.toLowerCase().includes(ex.name.toLowerCase()))) {
+        bonusOrDemoNotes.push(
+          `Catalogus-extra: ${ex.name}${ex.requiredForCib ? ' (vereist voor CIB!)' : ' (optionele / eerste-druk extra)'}`
+        );
+      }
+    }
+    if (topCat.notes && /demo|bonus|kaart|map|eerste druk|limited/i.test(topCat.notes)) {
+      bonusOrDemoNotes.push(topCat.notes);
+    }
+  }
+
+  const target = targetLanguage === 'NONE' || targetLanguage === 'MULTI' ? 'EN' : targetLanguage;
+  const hasTarget = langs.includes(target);
+  const sourceLabel = topPres
+    ? `${topPres.source}${topPres.serial ? ` · ${topPres.serial}` : ''}`
+    : `Lokale Catalogus · ${topCat!.productId}`;
+
+  if (langs.length === 0) {
+    return {
+      status: 'check',
+      targetLanguage: target,
+      headline: 'Talen niet expliciet geverifieerd in database',
+      detail:
+        'Controleer de achterkant van het doosje of klik op Redump / PSXDataCenter om de exacte disc-talen te verifiëren vóór aankoop.',
+      languageBadge: 'Talen controleren',
+      discCount,
+      hasBonusOrDemoHint: bonusOrDemoNotes.length > 0,
+      bonusOrDemoNotes,
+      sourceLabel,
+    };
+  }
+
+  if (hasTarget) {
+    return {
+      status: 'safe',
+      targetLanguage: target,
+      headline: `${languageBadge} — ${target} staat effectief op de disc/cartridge`,
+      detail:
+        tier === 'multi'
+          ? `Veilig om te kopen voor het spel zelf, ook met een anderstalige doos/cover (bv. FR of DE). Voor een Purist ${target}-set kun je later enkel de cover/handleiding upgraden.`
+          : `Deze release bevat ${target}. Controleer vóór aankoop enkel of het aantal discs (${discCount}) en eventuele extra's compleet zijn.`,
+      languageBadge,
+      discCount,
+      hasBonusOrDemoHint: bonusOrDemoNotes.length > 0,
+      bonusOrDemoNotes,
+      sourceLabel,
+    };
+  }
+
+  return {
+    status: 'warning',
+    targetLanguage: target,
+    headline: `Let op: ${languageBadge} — géén ${target} op deze disc/cartridge!`,
+    detail: `Volgens ${sourceLabel} bevat deze specifieke uitgave enkel ${langs.join(
+      ', '
+    )}. Koop deze versie niet als je de game in het ${target} wilt spelen — kijk hieronder naar een andere regionale serial.`,
+    languageBadge,
+    discCount,
+    hasBonusOrDemoHint: bonusOrDemoNotes.length > 0,
+    bonusOrDemoNotes,
+    sourceLabel,
+  };
 }
 
 async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 4000): Promise<Response> {
@@ -217,7 +382,6 @@ export async function lookupPriceCharting(query: string): Promise<{
     if (!resp.ok) return null;
     const data = (await resp.json()) as Record<string, unknown>;
     if (data.status !== 'success') return null;
-    // PriceCharting returns prices in USD pennies; approximate EUR conversion 0.92
     const toEur = (v: unknown) => {
       const n = Number(v);
       return Number.isFinite(n) && n > 0 ? Math.round((n / 100) * 0.92 * 100) / 100 : null;
@@ -233,7 +397,11 @@ export async function lookupPriceCharting(query: string): Promise<{
   }
 }
 
-export async function performLookup(rawQuery: string, platformFilter?: string): Promise<LookupResult> {
+export async function performLookup(
+  rawQuery: string,
+  platformFilter?: string,
+  targetLanguage: LanguageCode = 'EN'
+): Promise<LookupResult> {
   const query = rawQuery.trim();
   const parsed = parseProductId(query);
   const db = getDb();
@@ -268,22 +436,42 @@ export async function performLookup(rawQuery: string, platformFilter?: string): 
   ) as Array<Record<string, unknown>>;
 
   const catalogMatches = rows.map(mapCatalogRow);
-  const titleHint = catalogMatches[0]?.title || (!parsed.recognized ? query : '');
 
-  // Run online lookups in parallel (gracefully ignoring failures when offline)
+  // Query synced Redump / No-Intro preservation releases
+  const preservationMatches = queryPreservationReleases(query, platformFilter);
+  const presCountRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM preservation_releases')
+    .get() as { cnt: number };
+  const preservationSyncedCount = Number(presCountRow?.cnt || 0);
+
+  const preBuyVerdict = buildPreBuyVerdict(targetLanguage, preservationMatches, catalogMatches);
+
+  const titleHint =
+    catalogMatches[0]?.title ||
+    preservationMatches[0]?.cleanTitle ||
+    (!parsed.recognized ? query : '');
+  const detectedPlatformId =
+    platformFilter ||
+    catalogMatches[0]?.platformId ||
+    preservationMatches[0]?.platformId ||
+    parsed.platformId;
+  const serialHint =
+    preservationMatches[0]?.serial ||
+    catalogMatches[0]?.productId ||
+    (parsed.recognized ? parsed.normalizedId : undefined);
+
   const searchTermForOnline = titleHint || query;
   const [igdbResults, wikiResults] = await Promise.all([
     searchTermForOnline.length >= 2
-      ? searchIgdbCandidates(searchTermForOnline, platformFilter || parsed.platformId)
+      ? searchIgdbCandidates(searchTermForOnline, detectedPlatformId)
       : Promise.resolve([]),
     searchTermForOnline.length >= 2
-      ? searchWikipediaCandidates(searchTermForOnline, platformFilter || parsed.platformId)
+      ? searchWikipediaCandidates(searchTermForOnline, detectedPlatformId)
       : Promise.resolve([]),
   ]);
 
   const onlineCandidates = [...igdbResults, ...wikiResults];
 
-  // Enrich local catalog match cover art preview from online result if local entry has no cover yet
   if (catalogMatches.length > 0 && !catalogMatches[0].coverUrl && onlineCandidates[0]?.coverUrl) {
     catalogMatches[0].coverUrl = onlineCandidates[0].coverUrl;
   }
@@ -291,12 +479,17 @@ export async function performLookup(rawQuery: string, platformFilter?: string): 
   return {
     query,
     parsed,
+    preBuyVerdict,
+    preservationMatches,
+    preservationSyncedCount,
     catalogMatches,
     onlineCandidates,
     externalLinks: buildExternalLinks(
       query,
-      catalogMatches[0]?.title || (parsed.recognized ? undefined : query),
-      parsed.platformGuessName
+      titleHint || undefined,
+      detectedPlatformId,
+      parsed.platformGuessName,
+      serialHint
     ),
   };
 }

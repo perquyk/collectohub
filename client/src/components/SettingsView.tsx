@@ -8,14 +8,17 @@ import {
   type LanguageCode,
   type Platform,
   type PlatformFamily,
+  type PreservationSyncStatus,
   type UserProfile,
 } from '@shared/types';
 import {
   Copy,
+  Database,
   Download,
   FileSpreadsheet,
   KeyRound,
   Plus,
+  RefreshCw,
   Shield,
   Trash2,
   Upload,
@@ -35,9 +38,14 @@ export function SettingsView({
   onUserUpdated,
   onDataChanged,
 }: SettingsViewProps) {
-  const [tab, setTab] = useState<'backup' | 'profile' | 'platforms' | 'admin'>('backup');
+  const [tab, setTab] = useState<'backup' | 'databases' | 'profile' | 'platforms' | 'admin'>('backup');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  // Preservation DB state
+  const [presStatuses, setPresStatuses] = useState<PreservationSyncStatus[]>([]);
+  const [presTotal, setPresTotal] = useState(0);
+  const [syncingKey, setSyncingKey] = useState<string | null>(null);
 
   // Backup state
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
@@ -73,8 +81,44 @@ export function SettingsView({
   useEffect(() => {
     if (tab === 'admin' && user.role === 'admin') {
       loadAdminData();
+    } else if (tab === 'databases') {
+      loadPreservationStatus();
     }
   }, [tab, user.role]);
+
+  async function loadPreservationStatus() {
+    try {
+      const res = await api.getPreservationStatus();
+      setPresStatuses(res.statuses);
+      setPresTotal(res.totalEntries);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kon database-status niet laden.');
+    }
+  }
+
+  async function handleSyncPreservation(
+    key: string,
+    payload: { platformIds?: string[]; preset?: 'primary' | 'all' }
+  ) {
+    setSyncingKey(key);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.syncPreservation(payload);
+      setPresStatuses(res.statuses);
+      setPresTotal(res.totalEntries);
+      const countNew = res.synced.reduce((s, r) => s + r.entryCount, 0);
+      showOk(
+        `Sync voltooid (${res.synced.length} platform(s), ${countNew.toLocaleString('nl-BE')} releases geïndexeerd).${
+          res.failed.length > 0 ? ` ${res.failed.length} mislukt.` : ''
+        }`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync mislukt.');
+    } finally {
+      setSyncingKey(null);
+    }
+  }
 
   async function loadAdminData() {
     try {
@@ -270,6 +314,13 @@ export function SettingsView({
           </button>
           <button
             type="button"
+            className={tab === 'databases' ? 'active' : ''}
+            onClick={() => setTab('databases')}
+          >
+            <Database size={13} /> Redump / No-Intro DB
+          </button>
+          <button
+            type="button"
             className={tab === 'profile' ? 'active' : ''}
             onClick={() => setTab('profile')}
           >
@@ -296,6 +347,104 @@ export function SettingsView({
 
       {notice && <div className="alert alert-ok" style={{ marginBottom: 16 }}>{notice}</div>}
       {error && <div className="alert alert-danger" style={{ marginBottom: 16 }}>{error}</div>}
+
+      {tab === 'databases' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div className="panel">
+            <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+              <div>
+                <h2 className="panel-title">Redump &amp; No-Intro Preservatie Databases</h2>
+                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
+                  Synchroniseer gratis de openbare Redump/No-Intro DAT-bestanden (via libretro-database) naar je lokale SQLite-database. Zo check je vóór aankoop direct per Product ID of een disc/cartridge <strong>Multi-5 / Multi-3 / Single-lang</strong> is, hoeveel discs erbij horen en of er bekende demo/bonus-discs bestaan.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={syncingKey !== null}
+                  onClick={() => handleSyncPreservation('primary', { preset: 'primary' })}
+                >
+                  <RefreshCw size={14} />{' '}
+                  {syncingKey === 'primary'
+                    ? 'Bezig met syncen...'
+                    : 'Sync PlayStation & Nintendo Home'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={syncingKey !== null}
+                  onClick={() => handleSyncPreservation('all', { preset: 'all' })}
+                >
+                  <RefreshCw size={14} />{' '}
+                  {syncingKey === 'all' ? 'Alles syncen...' : 'Sync alle platforms'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 12, fontSize: 13 }}>
+              Totaal lokaal geïndexeerd:{' '}
+              <strong className="mono">{presTotal.toLocaleString('nl-BE')}</strong> releases
+            </div>
+
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Bron</th>
+                    <th>Geïndexeerde releases</th>
+                    <th>Laatste sync</th>
+                    <th>Actie</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {presStatuses.map((st) => (
+                    <tr key={st.platformId} style={{ cursor: 'default' }}>
+                      <td>
+                        <strong>{st.platformName}</strong>{' '}
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          ({st.platformId})
+                        </span>
+                      </td>
+                      <td>
+                        <span className="badge badge-neutral">{st.source}</span>
+                      </td>
+                      <td className="mono">
+                        {st.entryCount > 0 ? (
+                          <span className="text-ok" style={{ fontWeight: 700 }}>
+                            {st.entryCount.toLocaleString('nl-BE')}
+                          </span>
+                        ) : (
+                          '0'
+                        )}
+                      </td>
+                      <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {st.syncedAt ? st.syncedAt.slice(0, 16).replace('T', ' ') : 'Nog niet gesynct'}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={syncingKey !== null}
+                          onClick={() =>
+                            handleSyncPreservation(st.platformId, {
+                              platformIds: [st.platformId],
+                            })
+                          }
+                        >
+                          <RefreshCw size={12} />{' '}
+                          {syncingKey === st.platformId ? 'Sync...' : 'Sync'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'backup' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 18 }}>

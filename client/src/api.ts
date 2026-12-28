@@ -133,11 +133,28 @@ export const api = {
     request<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }),
 
   // Lookup & Catalog & Covers
-  lookup: (q: string, platform?: string) => {
+  lookup: (q: string, platform?: string, targetLang?: string) => {
     const params = new URLSearchParams({ q });
     if (platform) params.set('platform', platform);
+    if (targetLang) params.set('targetLang', targetLang);
     return request<LookupResult>(`/api/lookup?${params.toString()}`);
   },
+  getPreservationStatus: () =>
+    request<{
+      statuses: import('@shared/types').PreservationSyncStatus[];
+      totalEntries: number;
+    }>('/api/preservation/status'),
+  syncPreservation: (payload: { platformIds?: string[]; preset?: 'primary' | 'all' }) =>
+    request<{
+      ok: boolean;
+      synced: Array<{ platformId: string; source: string; entryCount: number }>;
+      failed: Array<{ platformId: string; error: string }>;
+      statuses: import('@shared/types').PreservationSyncStatus[];
+      totalEntries: number;
+    }>('/api/preservation/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   lookupPriceCharting: (q: string) =>
     request<{ looseEur: number | null; cibEur: number | null; newEur: number | null; productName?: string }>(
       `/api/lookup/pricecharting?q=${encodeURIComponent(q)}`

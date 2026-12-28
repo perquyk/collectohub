@@ -163,6 +163,38 @@ function initSchema(db: DatabaseSync): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS preservation_releases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source TEXT NOT NULL,
+      platform_id TEXT NOT NULL,
+      serial TEXT NOT NULL DEFAULT '',
+      short_code TEXT NOT NULL DEFAULT '',
+      full_name TEXT NOT NULL,
+      clean_title TEXT NOT NULL,
+      region_label TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT 'Unknown',
+      languages_json TEXT NOT NULL DEFAULT '[]',
+      language_tier TEXT NOT NULL DEFAULT 'unknown',
+      disc_number INTEGER,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      is_bonus INTEGER NOT NULL DEFAULT 0,
+      is_unlicensed INTEGER NOT NULL DEFAULT 0,
+      release_year INTEGER,
+      publisher TEXT NOT NULL DEFAULT '',
+      developer TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_pres_serial ON preservation_releases(serial COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_pres_short_code ON preservation_releases(short_code COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_pres_platform_title ON preservation_releases(platform_id, clean_title COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_pres_clean_title ON preservation_releases(clean_title COLLATE NOCASE);
+
+    CREATE TABLE IF NOT EXISTS preservation_sync_status (
+      platform_id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      entry_count INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT NOT NULL
+    );
   `);
 }
 
