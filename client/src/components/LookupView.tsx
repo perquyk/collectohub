@@ -180,7 +180,7 @@ export function LookupView({
 
   async function openFromPreservationRelease(rel: PreservationRelease, status: ItemStatus) {
     const plat = platforms.find((p) => p.id === rel.platformId);
-    const coverUrl = await prepareCover(result?.onlineCandidates[0]?.coverUrl);
+    const coverUrl = await prepareCover(rel.coverUrl || result?.onlineCandidates[0]?.coverUrl);
 
     const discLang: LanguageCode =
       rel.languages.length >= 2 ? 'MULTI' : rel.languages[0] || 'EN';
@@ -740,15 +740,26 @@ export function LookupView({
                   return (
                     <div key={rel.id} className="issue-item" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '12px 14px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: 14.5 }}>
-                            {rel.cleanTitle}{' '}
-                            {rel.regionLabel && (
-                              <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
-                                ({rel.regionLabel})
-                              </span>
-                            )}
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+                          <div className="purist-thumb" style={{ width: 56, height: 68, flexShrink: 0 }}>
+                            <CoverArt
+                              coverUrl={rel.coverUrl}
+                              title={rel.cleanTitle}
+                              platformShortName={plat?.shortName || rel.platformId}
+                              family={plat?.family}
+                              productId={rel.serial}
+                              compact
+                            />
                           </div>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                              {rel.cleanTitle}{' '}
+                              {rel.regionLabel && (
+                                <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                                  ({rel.regionLabel})
+                                </span>
+                              )}
+                            </div>
                           <div className="badge-row" style={{ marginTop: 5 }}>
                             <span className="badge badge-neutral">{rel.source}</span>
                             <span className="badge badge-neutral">{plat?.shortName || rel.platformId}</span>
@@ -769,6 +780,7 @@ export function LookupView({
                             </span>
                             {rel.isDemo && <span className="badge badge-accent">Demo Disc</span>}
                             {rel.isBonus && <span className="badge badge-accent">Bonus Disc</span>}
+                          </div>
                           </div>
                         </div>
 

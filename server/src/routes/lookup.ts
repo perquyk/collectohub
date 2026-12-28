@@ -250,6 +250,39 @@ lookupRouter.post('/covers/fetch', requireAuth, async (req, res) => {
   }
 });
 
+lookupRouter.post('/covers/auto', requireAuth, async (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  const platformId = String(req.body?.platformId || '').trim();
+  const productId = String(req.body?.productId || '').trim();
+  if (!title && !productId) {
+    res.status(400).json({ error: 'Vul eerst een titel of Product ID in.' });
+    return;
+  }
+
+  try {
+    const lookup = await performLookup(productId || title, platformId || undefined);
+    const remoteUrl =
+      lookup.preservationMatches.find((m) => m.coverUrl)?.coverUrl ||
+      lookup.catalogMatches.find((m) => m.coverUrl)?.coverUrl ||
+      lookup.onlineCandidates.find((c) => c.coverUrl)?.coverUrl ||
+      '';
+
+    if (!remoteUrl) {
+      res.status(404).json({ error: 'Geen cover art gevonden voor deze game.' });
+      return;
+    }
+
+    const localUrl = remoteUrl.startsWith('/api/covers/')
+      ? remoteUrl
+      : await cacheRemoteCover(remoteUrl);
+    res.json({ coverUrl: localUrl });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Kon cover art niet automatisch ophalen.',
+    });
+  }
+});
+
 lookupRouter.post('/covers/upload', requireAuth, upload.single('cover'), (req, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'Geen afbeelding ontvangen.' });

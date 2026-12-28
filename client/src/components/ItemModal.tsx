@@ -343,6 +343,29 @@ export function ItemModal({
     }
   }
 
+  async function handleAutoCover() {
+    if (!draft.title.trim() && !draft.productId.trim()) {
+      setLookupMsg('Vul eerst een titel of Product ID in om cover art op te zoeken.');
+      return;
+    }
+    setError('');
+    setLookupMsg('Cover art zoeken en lokaal cachen...');
+    setBusy(true);
+    try {
+      const res = await api.autoCover({
+        title: draft.title.trim(),
+        platformId: draft.platformId,
+        productId: draft.productId.trim(),
+      });
+      setDraft((prev) => ({ ...prev, coverUrl: res.coverUrl }));
+      setLookupMsg('Cover art gevonden en lokaal opgeslagen!');
+    } catch (err) {
+      setLookupMsg(err instanceof Error ? err.message : 'Geen cover art gevonden.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handlePriceChartingFetch() {
     const q = [draft.title, selectedPlatform?.shortName].filter(Boolean).join(' ');
     if (!q) return;
@@ -456,6 +479,15 @@ export function ItemModal({
                     productId={draft.productId}
                   />
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={handleAutoCover}
+                  disabled={busy}
+                >
+                  <Search size={13} /> Auto cover
+                </button>
                 <label className="btn btn-sm" style={{ width: '100%' }}>
                   <Upload size={13} /> Upload cover
                   <input

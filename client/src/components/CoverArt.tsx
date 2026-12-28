@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PlatformFamily } from '@shared/types';
 
 interface CoverArtProps {
@@ -19,6 +19,10 @@ export function CoverArt({
   compact = false,
 }: CoverArtProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [coverUrl]);
 
   if (coverUrl && !failed) {
     return (

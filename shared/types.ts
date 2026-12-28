@@ -232,6 +232,7 @@ export interface PreservationRelease {
   releaseYear: number | null;
   publisher: string;
   developer: string;
+  coverUrl?: string;
 }
 
 export interface PreBuyVerdict {

@@ -175,6 +175,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),
+  autoCover: (payload: { title: string; platformId: string; productId?: string }) =>
+    request<{ coverUrl: string }>('/api/covers/auto', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   uploadCover: (file: File) => {
     const form = new FormData();
     form.append('cover', file);

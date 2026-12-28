@@ -633,7 +633,8 @@ a:hover {
 .game-card-cover img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  padding: 6px;
 }
 
 .game-card-platform-tag {
@@ -1097,6 +1098,14 @@ a:hover {
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+
+.item-modal-cover-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 4px;
 }
 
 .scanner-actions {

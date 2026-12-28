@@ -5,6 +5,7 @@ import { getDb } from '../db/database.js';
 import { COVERS_DIR, ensureDataDirectories } from '../config.js';
 import { normalizeSerial, parseProductId } from './serialParser.js';
 import { parseBarcode } from './barcodeParser.js';
+import { resolveLibretroCoverUrl } from './coverResolver.js';
 import {
   formatLanguageSummary,
   queryPreservationReleases,
@@ -620,16 +621,59 @@ export async function performLookup(
     (parsed.recognized ? parsed.normalizedId : undefined);
 
   const searchTermForOnline = titleHint || (barcodeInfo ? '' : query);
-  const [igdbResults, wikiResults] = await Promise.all([
+  const cleanTitleHint = searchTermForOnline.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+
+  const [igdbResults, wikiResults, directLibretroCover] = await Promise.all([
     searchTermForOnline.length >= 2
       ? searchIgdbCandidates(searchTermForOnline, detectedPlatformId)
       : Promise.resolve([]),
     searchTermForOnline.length >= 2
       ? searchWikipediaCandidates(searchTermForOnline, detectedPlatformId)
       : Promise.resolve([]),
+    detectedPlatformId && cleanTitleHint.length >= 2
+      ? resolveLibretroCoverUrl(
+          detectedPlatformId,
+          preservationMatches[0]?.fullName || cleanTitleHint,
+          cleanTitleHint
+        )
+      : Promise.resolve(''),
+  ]);
+
+  // Resolve real boxart for top preservation matches & catalog entries without cover
+  await Promise.all([
+    ...preservationMatches.slice(0, 5).map(async (rel) => {
+      const siblingNames = rel.siblingDiscs.map((s) => s.fullName);
+      const url = await resolveLibretroCoverUrl(
+        rel.platformId,
+        rel.fullName,
+        rel.cleanTitle,
+        siblingNames
+      );
+      if (url) rel.coverUrl = url;
+    }),
+    ...catalogMatches.slice(0, 5).map(async (cat) => {
+      if (cat.coverUrl) return;
+      const cleanCatTitle = cat.title.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+      const url = await resolveLibretroCoverUrl(cat.platformId, cleanCatTitle, cleanCatTitle);
+      if (url) cat.coverUrl = url;
+    }),
   ]);
 
   const onlineCandidates = [...igdbResults, ...wikiResults];
+  if (
+    directLibretroCover &&
+    !onlineCandidates.some((c) => c.coverUrl === directLibretroCover)
+  ) {
+    onlineCandidates.unshift({
+      title: cleanTitleHint || searchTermForOnline,
+      platformId: detectedPlatformId,
+      releaseYear: preservationMatches[0]?.releaseYear ?? catalogMatches[0]?.releaseYear ?? null,
+      coverUrl: directLibretroCover,
+      source: 'Libretro Boxart',
+      description: 'Officiële hoge-resolutie retro boxart (automatisch gecachet bij toevoegen).',
+    });
+  }
+
   if (barcodeProductMatch?.imageUrl && !onlineCandidates.some((c) => c.coverUrl === barcodeProductMatch?.imageUrl)) {
     onlineCandidates.unshift({
       title: barcodeProductMatch.title,
