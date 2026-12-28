@@ -12,6 +12,7 @@ import {
   type PreservationRelease,
 } from '@shared/types';
 import { CoverArt } from './CoverArt';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { buildComponentsFromPlatform, type ItemDraft } from './ItemModal';
 import {
   AlertTriangle,
@@ -22,6 +23,7 @@ import {
   ExternalLink,
   Plus,
   RefreshCw,
+  ScanBarcode,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -32,9 +34,8 @@ const EXAMPLE_IDS = [
   { code: 'SLES-03936', label: 'Digimon World 2003 (Multi-5)' },
   { code: 'SLES-01506', label: 'MGS1 France (Single FR!)' },
   { code: 'SLES-01370', label: 'MGS1 PAL (2 Discs)' },
-  { code: 'SCES-00867', label: 'Final Fantasy VII (3 Discs)' },
-  { code: 'SNSP-ZL-UKV', label: 'Zelda ALttP (SNES UKV)' },
   { code: 'DOL-P-GZLP-EUR', label: 'Wind Waker (GC Multi-5)' },
+  { code: '0045496390907', label: 'EAN Barcode (Nintendo GC)' },
 ];
 
 interface LookupViewProps {
@@ -42,6 +43,8 @@ interface LookupViewProps {
   defaultPuristLanguage: LanguageCode;
   currency: string;
   onStartDraft: (draft: ItemDraft) => void;
+  autoOpenScanner?: boolean;
+  onScannerOpened?: () => void;
 }
 
 export function LookupView({
@@ -49,6 +52,8 @@ export function LookupView({
   defaultPuristLanguage,
   currency,
   onStartDraft,
+  autoOpenScanner = false,
+  onScannerOpened,
 }: LookupViewProps) {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
@@ -60,6 +65,13 @@ export function LookupView({
   const [syncMessage, setSyncMessage] = useState('');
   const [error, setError] = useState('');
   const [cachingCover, setCachingCover] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Quick "link barcode to local catalog" form when barcode isn't in local DB yet
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkSerial, setLinkSerial] = useState('');
+  const [linkPlatform, setLinkPlatform] = useState('ps1');
+  const [linkSavedMsg, setLinkSavedMsg] = useState('');
 
   useEffect(() => {
     api
@@ -68,11 +80,19 @@ export function LookupView({
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (autoOpenScanner) {
+      setScannerOpen(true);
+      onScannerOpened?.();
+    }
+  }, [autoOpenScanner, onScannerOpened]);
+
   async function runSearch(q: string, overrideLang?: LanguageCode) {
     const trimmed = q.trim();
     if (!trimmed) return;
     setLoading(true);
     setError('');
+    setLinkSavedMsg('');
     try {
       const data = await api.lookup(
         trimmed,
@@ -81,6 +101,11 @@ export function LookupView({
       );
       setResult(data);
       setSyncedCount(data.preservationSyncedCount);
+      if (data.barcodeInfo) {
+        setLinkPlatform(data.barcodeInfo.platformIdHint || platforms[0]?.id || 'ps1');
+        setLinkTitle(data.barcodeProductMatch?.title || '');
+        setLinkSerial(data.preservationMatches[0]?.serial || '');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lookup mislukt.');
     } finally {
@@ -109,6 +134,29 @@ export function LookupView({
     }
   }
 
+  async function handleSaveBarcodeToCatalog(e: FormEvent) {
+    e.preventDefault();
+    if (!result?.barcodeInfo || !linkTitle.trim()) return;
+    setError('');
+    try {
+      await api.saveCatalogEntry({
+        productId: linkSerial.trim(),
+        barcode: result.barcodeInfo.ean13,
+        title: linkTitle.trim(),
+        platformId: linkPlatform,
+        region: result.barcodeInfo.probableLanguage === 'JP' ? 'NTSC-J' : 'PAL',
+        boxLanguage: result.barcodeInfo.probableLanguage || 'EN',
+        manualLanguage: result.barcodeInfo.probableLanguage || 'EN',
+        discLanguages: [result.barcodeInfo.probableLanguage || 'EN'],
+        notes: result.barcodeInfo.notes.join(' '),
+      });
+      setLinkSavedMsg(`Barcode ${result.barcodeInfo.ean13} gekoppeld aan "${linkTitle.trim()}" in je eigen catalogus!`);
+      await runSearch(result.barcodeInfo.ean13);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Opslaan in catalogus mislukt.');
+    }
+  }
+
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     runSearch(query);
@@ -128,6 +176,8 @@ export function LookupView({
     }
   }
 
+  const detectedBarcode = result?.barcodeInfo?.ean13 || '';
+
   async function openFromPreservationRelease(rel: PreservationRelease, status: ItemStatus) {
     const plat = platforms.find((p) => p.id === rel.platformId);
     const coverUrl = await prepareCover(result?.onlineCandidates[0]?.coverUrl);
@@ -135,7 +185,8 @@ export function LookupView({
     const discLang: LanguageCode =
       rel.languages.length >= 2 ? 'MULTI' : rel.languages[0] || 'EN';
     const boxLang: LanguageCode =
-      rel.regionLabel.toLowerCase() === 'france'
+      result?.barcodeInfo?.probableLanguage ||
+      (rel.regionLabel.toLowerCase() === 'france'
         ? 'FR'
         : rel.regionLabel.toLowerCase() === 'germany'
         ? 'DE'
@@ -147,9 +198,8 @@ export function LookupView({
         ? 'IT'
         : rel.regionLabel.toLowerCase() === 'japan'
         ? 'JP'
-        : 'EN';
+        : 'EN');
 
-    // Build disc components accurately based on totalDiscs (e.g. Disc 1, Disc 2, Disc 3)
     const baseComps = buildComponentsFromPlatform(plat, boxLang, status);
     const finalComps: ItemComponent[] = [];
 
@@ -185,7 +235,6 @@ export function LookupView({
       });
     }
 
-    // Add bonus disc slot (default missing so user can tick if present) when detected
     for (const bonus of rel.relatedBonusOrDemo.filter((b) => b.kind === 'bonus').slice(0, 1)) {
       finalComps.push({
         name: `Bonus Disc (${bonus.serial || 'Extra'})`,
@@ -205,6 +254,7 @@ export function LookupView({
       title: rel.cleanTitle,
       platformId: rel.platformId,
       productId: rel.serial,
+      barcode: detectedBarcode,
       region: rel.region !== 'Unknown' ? rel.region : 'PAL',
       edition: 'Black Label / Standard',
       coverUrl,
@@ -262,6 +312,7 @@ export function LookupView({
       title: entry.title,
       platformId: entry.platformId,
       productId: entry.productId,
+      barcode: entry.barcode || detectedBarcode,
       region: entry.region,
       edition: 'Black Label / Standard',
       coverUrl,
@@ -297,6 +348,7 @@ export function LookupView({
       title: candidate.title,
       platformId: pid,
       productId: result?.parsed.recognized ? result.parsed.normalizedId : '',
+      barcode: detectedBarcode,
       region:
         result?.parsed.region && result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
       edition: 'Standard',
@@ -336,9 +388,10 @@ export function LookupView({
     );
     onStartDraft({
       status,
-      title: result.parsed.recognized ? '' : result.query,
+      title: result.barcodeProductMatch?.title || (result.parsed.recognized || result.barcodeInfo ? '' : result.query),
       platformId: pid,
       productId: result.parsed.recognized ? result.parsed.normalizedId : '',
+      barcode: detectedBarcode,
       region: result.parsed.region !== 'Unknown' ? result.parsed.region : 'PAL',
       edition: 'Standard',
       coverUrl: result.onlineCandidates[0]?.coverUrl || '',
@@ -369,27 +422,34 @@ export function LookupView({
     <section>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Pre-Buy Check & Product ID Lookup</h1>
+          <h1 className="page-title">Pre-Buy Check, Barcode &amp; Lookup</h1>
           <p className="page-subtitle">
-            Check vóór aankoop of een disc/cartridge écht <strong>Multi-5 / Multi-3 / Single-lang</strong> is,
-            hoeveel discs erbij horen, en welke extra&apos;s of cover art bekend zijn.
+            Scan een <strong>barcode achteraan de doos</strong> (camera of foto van zoekertje) of typ een Product ID om vóór aankoop talen (Multi-5 / Single-lang) en aantal discs te checken.
           </p>
         </div>
         <div className="header-actions">
+          <button
+            id="open-barcode-scanner-btn"
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setScannerOpen(true)}
+          >
+            <ScanBarcode size={16} /> Scan Barcode / Foto
+          </button>
           {syncedCount !== null && syncedCount > 0 ? (
             <span className="badge badge-ok" style={{ padding: '6px 11px', fontSize: 12 }}>
-              <Database size={13} /> {syncedCount.toLocaleString('nl-BE')} Redump/No-Intro releases lokaal
+              <Database size={13} /> {syncedCount.toLocaleString('nl-BE')} Redump/No-Intro
             </span>
           ) : (
             <button
               id="quick-sync-preservation-btn"
               type="button"
-              className="btn btn-primary"
+              className="btn"
               disabled={syncing}
               onClick={handleQuickSyncPrimary}
             >
               <RefreshCw size={14} />{' '}
-              {syncing ? 'Databases syncen...' : 'Sync Redump & No-Intro (PS + Nintendo)'}
+              {syncing ? 'Syncen...' : 'Sync Redump & No-Intro'}
             </button>
           )}
         </div>
@@ -417,9 +477,17 @@ export function LookupView({
               className="input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Typ Product ID (SLES-03936, SLES-01506, DOL-P-GZLP-EUR...) of speltitel..."
+              placeholder="Product ID (SLES-03936), EAN barcode (0045496390907) of titel..."
             />
           </div>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setScannerOpen(true)}
+            title="Barcode scannen via camera of foto van zoekertje"
+          >
+            <ScanBarcode size={15} /> Scan
+          </button>
           <select
             className="select"
             value={platformFilter}
@@ -473,13 +541,118 @@ export function LookupView({
       </div>
 
       {error && <div className="alert alert-danger" style={{ marginBottom: 16 }}>{error}</div>}
+      {linkSavedMsg && <div className="alert alert-ok" style={{ marginBottom: 16 }}>{linkSavedMsg}</div>}
 
       {result && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Barcode Info Card when input was an EAN-13 / UPC-A */}
+          {result.barcodeInfo && (
+            <div className="panel">
+              <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <ScanBarcode size={18} style={{ color: 'var(--accent)' }} />
+                  <h2 className="panel-title">Barcode Analyse</h2>
+                  <span className="badge badge-neutral mono">{result.barcodeInfo.ean13}</span>
+                  <span className="badge badge-info">{result.barcodeInfo.format}</span>
+                  <span className={`badge ${result.barcodeInfo.validCheckDigit ? 'badge-ok' : 'badge-danger'}`}>
+                    {result.barcodeInfo.validCheckDigit ? 'Geldige barcode' : 'Check digit ongeldig'}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
+                {result.barcodeInfo.publisherHint && (
+                  <div className="metric-card" style={{ padding: '10px 12px' }}>
+                    <div className="metric-label">Uitgever / Prefix</div>
+                    <div style={{ fontWeight: 700, fontSize: 14, marginTop: 2 }}>
+                      {result.barcodeInfo.publisherHint}
+                    </div>
+                  </div>
+                )}
+                {result.barcodeInfo.countryHint && (
+                  <div className="metric-card" style={{ padding: '10px 12px' }}>
+                    <div className="metric-label">GS1 Land-indicatie</div>
+                    <div style={{ fontWeight: 700, fontSize: 14, marginTop: 2 }}>
+                      {result.barcodeInfo.countryHint}
+                    </div>
+                  </div>
+                )}
+                {result.barcodeProductMatch && (
+                  <div className="metric-card" style={{ padding: '10px 12px' }}>
+                    <div className="metric-label">Productmatch ({result.barcodeProductMatch.source})</div>
+                    <div style={{ fontWeight: 700, fontSize: 14, marginTop: 2 }}>
+                      {result.barcodeProductMatch.title}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {result.barcodeInfo.notes.length > 0 && (
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                  {result.barcodeInfo.notes.map((n, i) => (
+                    <p key={i} style={{ margin: '3px 0' }}>• {n}</p>
+                  ))}
+                </div>
+              )}
+
+              {/* Quick save barcode to local catalog when not matched locally yet */}
+              {result.catalogMatches.length === 0 && (
+                <form
+                  onSubmit={handleSaveBarcodeToCatalog}
+                  style={{
+                    marginTop: 10,
+                    padding: '12px 14px',
+                    borderRadius: 8,
+                    background: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    Barcode opslaan in je eigen catalogus (zodat hij volgende keer direct offline herkend wordt):
+                  </div>
+                  <div className="form-grid-3">
+                    <input
+                      className="input"
+                      value={linkTitle}
+                      onChange={(e) => setLinkTitle(e.target.value)}
+                      placeholder="Speltitel (bv. Digimon World 2003)"
+                      required
+                    />
+                    <input
+                      className="input mono"
+                      value={linkSerial}
+                      onChange={(e) => setLinkSerial(e.target.value)}
+                      placeholder="Product ID (optioneel, bv. SLES-03936)"
+                    />
+                    <select
+                      className="select"
+                      value={linkPlatform}
+                      onChange={(e) => setLinkPlatform(e.target.value)}
+                    >
+                      {platforms.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <button type="submit" className="btn btn-sm btn-primary">
+                      <Database size={13} /> Koppel barcode {result.barcodeInfo.ean13} aan catalogus
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Pre-Buy Verdict Banner */}
           {result.preBuyVerdict && (
             <div
-              className={`panel`}
+              className="panel"
               style={{
                 borderLeft: `5px solid ${
                   result.preBuyVerdict.status === 'safe'
@@ -643,25 +816,27 @@ export function LookupView({
             </div>
           )}
 
-          {/* Serial Decoder Card */}
+          {/* Serial Decoder & External Verification Links Card */}
           <div className="panel">
-            <div className="panel-header">
+            <div className="panel-header" style={{ flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Sparkles size={17} style={{ color: 'var(--accent)' }} />
-                <h2 className="panel-title">Serial Analyse & Verificatie-links</h2>
+                <h2 className="panel-title">Serial Analyse &amp; Verificatie-links</h2>
                 {result.parsed.recognized ? (
                   <span className="badge badge-ok">Herkend</span>
+                ) : result.barcodeInfo ? (
+                  <span className="badge badge-info">Barcode</span>
                 ) : (
                   <span className="badge badge-neutral">Titelzoekopdracht</span>
                 )}
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => openFromParsedSerial('owned')}
                 >
-                  <Plus size={13} /> Nieuwe game met deze analyse
+                  <Plus size={13} /> Nieuwe game toevoegen
                 </button>
                 <button
                   type="button"
@@ -674,7 +849,7 @@ export function LookupView({
             </div>
 
             {result.parsed.recognized ? (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 12 }}>
                 <div className="metric-card" style={{ padding: '10px 12px' }}>
                   <div className="metric-label">Product ID</div>
                   <div className="mono" style={{ fontWeight: 700, fontSize: 15, marginTop: 2 }}>
@@ -688,7 +863,7 @@ export function LookupView({
                   </div>
                 </div>
                 <div className="metric-card" style={{ padding: '10px 12px' }}>
-                  <div className="metric-label">Regio & Land</div>
+                  <div className="metric-label">Regio &amp; Land</div>
                   <div style={{ fontWeight: 700, fontSize: 15, marginTop: 2 }}>
                     {result.parsed.region}
                     {result.parsed.countryCode ? ` (${result.parsed.countryCode})` : ''}
@@ -703,7 +878,7 @@ export function LookupView({
               </div>
             ) : null}
 
-            {result.parsed.notes.length > 0 && (
+            {!result.barcodeInfo && result.parsed.notes.length > 0 && (
               <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 10 }}>
                 {result.parsed.notes.map((n, i) => (
                   <p key={i} style={{ margin: '3px 0' }}>
@@ -738,7 +913,7 @@ export function LookupView({
                   href={link.url}
                   target="_blank"
                   rel="noreferrer"
-                  className={`btn btn-sm ${link.kind === 'box' || link.kind === 'database' ? '' : ''}`}
+                  className="btn btn-sm"
                 >
                   {link.label} <ExternalLink size={12} />
                 </a>
@@ -753,7 +928,7 @@ export function LookupView({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Database size={17} style={{ color: 'var(--ok)' }} />
                   <h2 className="panel-title">
-                    Eigen & Vooringeladen Catalogus ({result.catalogMatches.length})
+                    Eigen &amp; Vooringeladen Catalogus ({result.catalogMatches.length})
                   </h2>
                 </div>
               </div>
@@ -781,6 +956,9 @@ export function LookupView({
                             </h3>
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
                               <span className="badge badge-neutral mono">{entry.productId}</span>
+                              {entry.barcode && (
+                                <span className="badge badge-neutral mono">EAN {entry.barcode}</span>
+                              )}
                               <span className="badge badge-neutral">{plat?.shortName || entry.platformId}</span>
                               <span className="badge badge-info">{entry.region}</span>
                               {entry.releaseYear && (
@@ -801,7 +979,7 @@ export function LookupView({
                               disabled={cachingCover}
                               onClick={() => openFromCatalogEntry(entry, 'owned')}
                             >
-                              <Plus size={13} /> Toevoegen aan Collectie
+                              <Plus size={13} /> Toevoegen
                             </button>
                             <button
                               type="button"
@@ -865,7 +1043,7 @@ export function LookupView({
           {result.onlineCandidates.length > 0 && (
             <div className="panel">
               <div className="panel-header">
-                <h2 className="panel-title">Online Cover Art & Metadata</h2>
+                <h2 className="panel-title">Online Cover Art &amp; Metadata</h2>
                 <span className="field-hint">
                   Cover art wordt bij het toevoegen automatisch lokaal gecachet op je server.
                 </span>
@@ -920,6 +1098,17 @@ export function LookupView({
             </div>
           )}
         </div>
+      )}
+
+      {scannerOpen && (
+        <BarcodeScannerModal
+          onDetected={(code) => {
+            setScannerOpen(false);
+            setQuery(code);
+            runSearch(code);
+          }}
+          onClose={() => setScannerOpen(false)}
+        />
       )}
     </section>
   );

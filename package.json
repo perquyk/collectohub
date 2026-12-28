@@ -16,6 +16,8 @@
     "test": "tsx --test server/src/**/*.test.ts shared/**/*.test.ts"
   },
   "dependencies": {
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "cookie-parser": "^1.4.7",
     "express": "^4.21.2",
     "lucide-react": "^0.475.0",

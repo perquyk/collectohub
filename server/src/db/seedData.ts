@@ -73,7 +73,7 @@ export const SEED_PLATFORMS: Platform[] = [
   { id: 'x360', name: 'Xbox 360', shortName: 'Xbox 360', family: 'sega-xbox-other', manufacturer: 'Microsoft', releaseYear: 2005, defaultComponents: DVD_CASE_COMPONENTS },
 ];
 
-export type SeedCatalogInput = Omit<CatalogEntry, 'id'>;
+export type SeedCatalogInput = Omit<CatalogEntry, 'id' | 'barcode'> & { barcode?: string };
 
 function multiDiscPs1(discCount: number): ComponentTemplate[] {
   const discs: ComponentTemplate[] = Array.from({ length: discCount }, (_, idx) => ({

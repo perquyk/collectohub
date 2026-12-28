@@ -4,6 +4,7 @@ import path from 'node:path';
 import { getDb } from '../db/database.js';
 import { COVERS_DIR, ensureDataDirectories } from '../config.js';
 import { normalizeSerial, parseProductId } from './serialParser.js';
+import { parseBarcode } from './barcodeParser.js';
 import {
   formatLanguageSummary,
   queryPreservationReleases,
@@ -13,6 +14,7 @@ import type {
   ComponentTemplate,
   LanguageCode,
   LookupResult,
+  ParsedBarcodeInfo,
   PreBuyVerdict,
   PreservationRelease,
   RegionCode,
@@ -35,6 +37,7 @@ export function mapCatalogRow(row: Record<string, unknown>): CatalogEntry {
   return {
     id: Number(row.id),
     productId: String(row.product_id),
+    barcode: String(row.barcode || ''),
     title: String(row.title),
     platformId: String(row.platform_id),
     region: String(row.region || 'PAL') as RegionCode,
@@ -69,15 +72,39 @@ function buildExternalLinks(
   titleHint?: string,
   platformId?: string | null,
   platformName?: string | null,
-  serialHint?: string
+  serialHint?: string,
+  barcodeInfo?: ParsedBarcodeInfo | null
 ) {
   const searchTerm = encodeURIComponent(
     [titleHint || query, platformName || ''].filter(Boolean).join(' ')
   );
   const titleOnly = encodeURIComponent(titleHint || query);
-  const serialOrQuery = encodeURIComponent(serialHint || query);
+  const serialOrQuery = encodeURIComponent(serialHint || titleHint || query);
 
-  const links: LookupResult['externalLinks'] = [
+  const links: LookupResult['externalLinks'] = [];
+
+  if (barcodeInfo) {
+    const code = encodeURIComponent(barcodeInfo.ean13);
+    links.push(
+      {
+        label: `PriceCharting (EAN ${barcodeInfo.ean13})`,
+        url: `https://www.pricecharting.com/search-products?q=${code}&type=prices`,
+        kind: 'price',
+      },
+      {
+        label: 'eBay Sold (Barcode)',
+        url: `https://www.ebay.nl/sch/i.html?_nkw=${code}&LH_Complete=1&LH_Sold=1`,
+        kind: 'price',
+      },
+      {
+        label: 'Google (Exacte Barcode)',
+        url: `https://www.google.com/search?q=%22${code}%22`,
+        kind: 'box',
+      }
+    );
+  }
+
+  links.push(
     {
       label: 'Redump (Disc Talen & Serial)',
       url: `http://redump.org/discs/quicksearch/${serialOrQuery}/`,
@@ -92,11 +119,11 @@ function buildExternalLinks(
       label: 'RetroPlace (Edities & Scans)',
       url: `https://www.retroplace.com/en/games?q=${titleOnly}`,
       kind: 'box',
-    },
-  ];
+    }
+  );
 
   if (platformId === 'ps1' || platformId === 'ps2' || platformId === 'psp') {
-    links.splice(1, 0, {
+    links.splice(barcodeInfo ? 4 : 1, 0, {
       label: 'PSXDataCenter (Scans & Inhoud)',
       url: `https://www.google.com/search?q=site%3Apsxdatacenter.com+${serialOrQuery}`,
       kind: 'box',
@@ -114,30 +141,33 @@ function buildExternalLinks(
         : platformId === '3ds'
         ? '3DS'
         : 'DS';
-    links.splice(1, 0, {
+    links.splice(barcodeInfo ? 4 : 1, 0, {
       label: `GameTDB (${tdbSection} Covers & Talen)`,
       url: `https://www.gametdb.com/${tdbSection}/Search?title=${titleOnly}`,
       kind: 'box',
     });
   }
 
-  links.push(
-    {
-      label: 'PriceCharting (Richtprijzen)',
-      url: `https://www.pricecharting.com/search-products?q=${searchTerm}&type=prices`,
-      kind: 'price',
-    },
-    {
-      label: 'eBay Verkocht (EU)',
-      url: `https://www.ebay.nl/sch/i.html?_nkw=${searchTerm}&LH_Complete=1&LH_Sold=1`,
-      kind: 'price',
-    },
-    {
-      label: 'Vinted',
-      url: `https://www.vinted.be/catalog?search_text=${searchTerm}`,
-      kind: 'marketplace',
-    }
-  );
+  if (!barcodeInfo) {
+    links.push(
+      {
+        label: 'PriceCharting (Richtprijzen)',
+        url: `https://www.pricecharting.com/search-products?q=${searchTerm}&type=prices`,
+        kind: 'price',
+      },
+      {
+        label: 'eBay Verkocht (EU)',
+        url: `https://www.ebay.nl/sch/i.html?_nkw=${searchTerm}&LH_Complete=1&LH_Sold=1`,
+        kind: 'price',
+      }
+    );
+  }
+
+  links.push({
+    label: 'Vinted',
+    url: `https://www.vinted.be/catalog?search_text=${searchTerm}`,
+    kind: 'marketplace',
+  });
 
   return links;
 }
@@ -270,6 +300,81 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 400
   }
 }
 
+function cleanBarcodeProductTitle(rawTitle: string): string {
+  return rawTitle
+    .replace(/\b(sony|nintendo|playstation|ps1|ps2|ps3|psx|psp|gamecube|wii u|wii|switch|snes|nes|n64|gba|nds|3ds|pal|ntsc|eur|uk|fr|de|nl|video game|jeu video|spiel|sealed|new|platinum|classics|edition)\b/gi, ' ')
+    .replace(/[\(\[\-–—|]+.*$/g, (m) => (m.length > 26 ? '' : m))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function lookupBarcodeOnline(barcodeInfo: ParsedBarcodeInfo): Promise<{
+  title: string;
+  brand?: string;
+  description?: string;
+  imageUrl?: string;
+  source: string;
+} | null> {
+  // 1. PriceCharting API by UPC if user configured token
+  const pcToken = getSetting('pricecharting_token');
+  if (pcToken) {
+    try {
+      const code = barcodeInfo.upc12 || barcodeInfo.ean13;
+      const resp = await fetchWithTimeout(
+        `https://www.pricecharting.com/api/product?t=${encodeURIComponent(pcToken)}&upc=${encodeURIComponent(code)}`,
+        undefined,
+        4000
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as Record<string, unknown>;
+        if (data.status === 'success' && data['product-name']) {
+          return {
+            title: String(data['product-name']),
+            brand: data['console-name'] ? String(data['console-name']) : undefined,
+            source: 'PriceCharting UPC API',
+          };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Free UPCitemdb Trial API (no API key needed)
+  for (const candidateCode of [barcodeInfo.ean13, barcodeInfo.upc12].filter(Boolean) as string[]) {
+    try {
+      const resp = await fetchWithTimeout(
+        `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(candidateCode)}`,
+        undefined,
+        4000
+      );
+      if (!resp.ok) continue;
+      const data = (await resp.json()) as {
+        items?: Array<{
+          title?: string;
+          brand?: string;
+          description?: string;
+          images?: string[];
+        }>;
+      };
+      const first = data.items?.[0];
+      if (first?.title) {
+        return {
+          title: first.title,
+          brand: first.brand,
+          description: first.description,
+          imageUrl: first.images?.[0],
+          source: 'UPCitemdb',
+        };
+      }
+    } catch {
+      // ignore offline/rate limit
+    }
+  }
+
+  return null;
+}
+
 async function searchWikipediaCandidates(query: string, platformGuess: string | null) {
   try {
     const q = encodeURIComponent(`${query} video game`);
@@ -374,8 +479,12 @@ export async function lookupPriceCharting(query: string): Promise<{
   const token = getSetting('pricecharting_token');
   if (!token) return null;
   try {
+    const barcode = parseBarcode(query);
+    const param = barcode
+      ? `upc=${encodeURIComponent(barcode.upc12 || barcode.ean13)}`
+      : `q=${encodeURIComponent(query)}`;
     const resp = await fetchWithTimeout(
-      `https://www.pricecharting.com/api/product?t=${encodeURIComponent(token)}&q=${encodeURIComponent(query)}`,
+      `https://www.pricecharting.com/api/product?t=${encodeURIComponent(token)}&${param}`,
       undefined,
       4500
     );
@@ -403,42 +512,91 @@ export async function performLookup(
   targetLanguage: LanguageCode = 'EN'
 ): Promise<LookupResult> {
   const query = rawQuery.trim();
-  const parsed = parseProductId(query);
+  const barcodeInfo = parseBarcode(query);
+  const parsed = barcodeInfo
+    ? {
+        normalizedId: '',
+        recognized: false,
+        platformId: barcodeInfo.platformIdHint,
+        platformGuessName: barcodeInfo.publisherHint,
+        region: (barcodeInfo.probableLanguage === 'JP' ? 'NTSC-J' : 'PAL') as RegionCode,
+        countryCode: null,
+        countryLabel: barcodeInfo.countryHint,
+        probableBoxLanguage: barcodeInfo.probableLanguage || 'EN',
+        probableDiscLanguages: [barcodeInfo.probableLanguage || 'EN'],
+        notes: barcodeInfo.notes,
+      }
+    : parseProductId(query);
+
   const db = getDb();
 
-  const normalizedQuery = normalizeSerial(query);
-  const likeTerm = `%${query}%`;
-  const likeNorm = `%${normalizedQuery}%`;
+  let barcodeProductMatch: LookupResult['barcodeProductMatch'] = null;
+  let effectiveSearchTerm = query;
 
-  const rows = (
-    platformFilter
-      ? db
-          .prepare(
-            `SELECT * FROM catalog_entries
-             WHERE platform_id = ?
-               AND (UPPER(product_id) = ? OR UPPER(product_id) LIKE ? OR title LIKE ?)
-             ORDER BY
-               CASE WHEN UPPER(product_id) = ? THEN 0 ELSE 1 END,
-               title ASC
-             LIMIT 15`
-          )
-          .all(platformFilter, normalizedQuery, likeNorm, likeTerm, normalizedQuery)
-      : db
-          .prepare(
-            `SELECT * FROM catalog_entries
-             WHERE UPPER(product_id) = ? OR UPPER(product_id) LIKE ? OR title LIKE ?
-             ORDER BY
-               CASE WHEN UPPER(product_id) = ? THEN 0 ELSE 1 END,
-               title ASC
-             LIMIT 15`
-          )
-          .all(normalizedQuery, likeNorm, likeTerm, normalizedQuery)
-  ) as Array<Record<string, unknown>>;
+  // 1. Check local catalog_entries (by barcode first if numeric barcode, otherwise product_id / title)
+  let catalogRows: Array<Record<string, unknown>> = [];
+  if (barcodeInfo) {
+    catalogRows = db
+      .prepare(
+        `SELECT * FROM catalog_entries
+         WHERE barcode = ? OR (? IS NOT NULL AND barcode = ?)
+         LIMIT 10`
+      )
+      .all(barcodeInfo.ean13, barcodeInfo.upc12, barcodeInfo.upc12) as Array<Record<string, unknown>>;
 
-  const catalogMatches = rows.map(mapCatalogRow);
+    // Also check if user already saved an item with this barcode in their own collection
+    if (catalogRows.length === 0) {
+      barcodeProductMatch = await lookupBarcodeOnline(barcodeInfo);
+      if (barcodeProductMatch?.title) {
+        const cleanedTitle = cleanBarcodeProductTitle(barcodeProductMatch.title);
+        if (cleanedTitle.length >= 2) {
+          effectiveSearchTerm = cleanedTitle;
+          catalogRows = db
+            .prepare(`SELECT * FROM catalog_entries WHERE title LIKE ? LIMIT 10`)
+            .all(`%${cleanedTitle}%`) as Array<Record<string, unknown>>;
+        }
+      }
+    } else {
+      effectiveSearchTerm = String(catalogRows[0].title);
+    }
+  } else {
+    const normalizedQuery = normalizeSerial(query);
+    const likeTerm = `%${query}%`;
+    const likeNorm = `%${normalizedQuery}%`;
 
-  // Query synced Redump / No-Intro preservation releases
-  const preservationMatches = queryPreservationReleases(query, platformFilter);
+    catalogRows = (
+      platformFilter
+        ? db
+            .prepare(
+              `SELECT * FROM catalog_entries
+               WHERE platform_id = ?
+                 AND (UPPER(product_id) = ? OR UPPER(product_id) LIKE ? OR title LIKE ?)
+               ORDER BY
+                 CASE WHEN UPPER(product_id) = ? THEN 0 ELSE 1 END,
+                 title ASC
+               LIMIT 15`
+            )
+            .all(platformFilter, normalizedQuery, likeNorm, likeTerm, normalizedQuery)
+        : db
+            .prepare(
+              `SELECT * FROM catalog_entries
+               WHERE UPPER(product_id) = ? OR UPPER(product_id) LIKE ? OR title LIKE ?
+               ORDER BY
+                 CASE WHEN UPPER(product_id) = ? THEN 0 ELSE 1 END,
+                 title ASC
+               LIMIT 15`
+            )
+            .all(normalizedQuery, likeNorm, likeTerm, normalizedQuery)
+    ) as Array<Record<string, unknown>>;
+  }
+
+  const catalogMatches = catalogRows.map(mapCatalogRow);
+
+  // 2. Query synced Redump / No-Intro preservation releases (using resolved title if barcode matched!)
+  const presQuery = barcodeInfo && effectiveSearchTerm === query ? '' : effectiveSearchTerm;
+  const preservationMatches = presQuery
+    ? queryPreservationReleases(presQuery, platformFilter || barcodeInfo?.platformIdHint || undefined)
+    : [];
   const presCountRow = db
     .prepare('SELECT COUNT(*) as cnt FROM preservation_releases')
     .get() as { cnt: number };
@@ -449,7 +607,8 @@ export async function performLookup(
   const titleHint =
     catalogMatches[0]?.title ||
     preservationMatches[0]?.cleanTitle ||
-    (!parsed.recognized ? query : '');
+    (barcodeProductMatch?.title ? cleanBarcodeProductTitle(barcodeProductMatch.title) : '') ||
+    (!parsed.recognized && !barcodeInfo ? query : '');
   const detectedPlatformId =
     platformFilter ||
     catalogMatches[0]?.platformId ||
@@ -460,7 +619,7 @@ export async function performLookup(
     catalogMatches[0]?.productId ||
     (parsed.recognized ? parsed.normalizedId : undefined);
 
-  const searchTermForOnline = titleHint || query;
+  const searchTermForOnline = titleHint || (barcodeInfo ? '' : query);
   const [igdbResults, wikiResults] = await Promise.all([
     searchTermForOnline.length >= 2
       ? searchIgdbCandidates(searchTermForOnline, detectedPlatformId)
@@ -471,6 +630,16 @@ export async function performLookup(
   ]);
 
   const onlineCandidates = [...igdbResults, ...wikiResults];
+  if (barcodeProductMatch?.imageUrl && !onlineCandidates.some((c) => c.coverUrl === barcodeProductMatch?.imageUrl)) {
+    onlineCandidates.unshift({
+      title: barcodeProductMatch.title,
+      platformId: detectedPlatformId,
+      releaseYear: null,
+      coverUrl: barcodeProductMatch.imageUrl || '',
+      source: barcodeProductMatch.source,
+      description: barcodeProductMatch.description || '',
+    });
+  }
 
   if (catalogMatches.length > 0 && !catalogMatches[0].coverUrl && onlineCandidates[0]?.coverUrl) {
     catalogMatches[0].coverUrl = onlineCandidates[0].coverUrl;
@@ -479,6 +648,8 @@ export async function performLookup(
   return {
     query,
     parsed,
+    barcodeInfo,
+    barcodeProductMatch,
     preBuyVerdict,
     preservationMatches,
     preservationSyncedCount,
@@ -489,7 +660,8 @@ export async function performLookup(
       titleHint || undefined,
       detectedPlatformId,
       parsed.platformGuessName,
-      serialHint
+      serialHint,
+      barcodeInfo
     ),
   };
 }

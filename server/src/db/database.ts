@@ -196,6 +196,19 @@ function initSchema(db: DatabaseSync): void {
       synced_at TEXT NOT NULL
     );
   `);
+
+  // Safe idempotent column migrations for existing SQLite databases
+  const ensureColumn = (table: string, col: string, definition: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition};`);
+    }
+  };
+
+  ensureColumn('catalog_entries', 'barcode', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('collection_items', 'barcode', "TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_catalog_barcode ON catalog_entries(barcode);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_items_barcode ON collection_items(barcode);');
 }
 
 function seedDefaults(db: DatabaseSync): void {

@@ -133,6 +133,7 @@ export interface CollectionItem {
   platformName?: string;
   platformShortName?: string;
   productId: string;
+  barcode: string;
   region: RegionCode;
   edition: string;
   coverUrl: string;
@@ -161,6 +162,7 @@ export interface CollectionItem {
 export interface CatalogEntry {
   id: number;
   productId: string;
+  barcode: string;
   title: string;
   platformId: string;
   region: RegionCode;
@@ -191,6 +193,20 @@ export interface ParsedSerialInfo {
   countryLabel: string | null;
   probableBoxLanguage: LanguageCode;
   probableDiscLanguages: LanguageCode[];
+  notes: string[];
+}
+
+export interface ParsedBarcodeInfo {
+  isBarcode: boolean;
+  raw: string;
+  ean13: string;
+  upc12: string | null;
+  format: 'EAN-13' | 'UPC-A' | 'EAN-8' | 'Unknown';
+  validCheckDigit: boolean;
+  countryHint: string | null;
+  publisherHint: string | null;
+  platformIdHint: string | null;
+  probableLanguage: LanguageCode | null;
   notes: string[];
 }
 
@@ -242,6 +258,14 @@ export interface PreservationSyncStatus {
 export interface LookupResult {
   query: string;
   parsed: ParsedSerialInfo;
+  barcodeInfo: ParsedBarcodeInfo | null;
+  barcodeProductMatch: {
+    title: string;
+    brand?: string;
+    description?: string;
+    imageUrl?: string;
+    source: string;
+  } | null;
   preBuyVerdict: PreBuyVerdict | null;
   preservationMatches: PreservationRelease[];
   preservationSyncedCount: number;

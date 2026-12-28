@@ -131,8 +131,8 @@ lookupRouter.get('/catalog', requireAuth, (req, res) => {
     params.push(platformId);
   }
   if (q) {
-    sql += ' AND (title LIKE ? OR product_id LIKE ?)';
-    params.push(`%${q}%`, `%${q}%`);
+    sql += ' AND (title LIKE ? OR product_id LIKE ? OR barcode LIKE ?)';
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
   }
   sql += ' ORDER BY title ASC LIMIT 100';
 
@@ -143,13 +143,16 @@ lookupRouter.get('/catalog', requireAuth, (req, res) => {
 lookupRouter.post('/catalog', requireAuth, (req, res) => {
   const body = req.body || {};
   const productId = normalizeSerial(String(body.productId || ''));
+  const barcode = String(body.barcode || '').replace(/[\s-]+/g, '').trim();
   const title = String(body.title || '').trim();
   const platformId = String(body.platformId || '').trim();
 
-  if (!productId || !title || !platformId) {
-    res.status(400).json({ error: 'Product ID, titel en platform zijn verplicht.' });
+  if ((!productId && !barcode) || !title || !platformId) {
+    res.status(400).json({ error: 'Product ID (of barcode), titel en platform zijn verplicht.' });
     return;
   }
+
+  const effectiveProductId = productId || `EAN-${barcode}`;
 
   const db = getDb();
   const region = String(body.region || 'PAL');
@@ -180,12 +183,13 @@ lookupRouter.post('/catalog', requireAuth, (req, res) => {
 
   db.prepare(
     `INSERT INTO catalog_entries (
-      product_id, title, platform_id, region, release_year, publisher, developer, genre,
+      product_id, barcode, title, platform_id, region, release_year, publisher, developer, genre,
       disc_languages_json, box_language, manual_language, expected_components_json,
       cover_url, estimated_loose_eur, estimated_cib_eur, estimated_new_eur,
       price_updated_at, price_source, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 'Eigen Catalogus', ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 'Eigen Catalogus', ?)
     ON CONFLICT(product_id) DO UPDATE SET
+      barcode = CASE WHEN excluded.barcode != '' THEN excluded.barcode ELSE catalog_entries.barcode END,
       title = excluded.title,
       platform_id = excluded.platform_id,
       region = excluded.region,
@@ -204,7 +208,8 @@ lookupRouter.post('/catalog', requireAuth, (req, res) => {
       notes = excluded.notes,
       updated_at = datetime('now')`
   ).run(
-    productId,
+    effectiveProductId,
+    barcode,
     title,
     platformId,
     region,
@@ -225,7 +230,7 @@ lookupRouter.post('/catalog', requireAuth, (req, res) => {
 
   const row = db
     .prepare('SELECT * FROM catalog_entries WHERE UPPER(product_id) = ?')
-    .get(productId) as Record<string, unknown>;
+    .get(effectiveProductId) as Record<string, unknown>;
   res.status(201).json({ entry: mapCatalogRow(row) });
 });
 

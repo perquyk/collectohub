@@ -29,6 +29,7 @@ import {
   LogOut,
   Moon,
   Plus,
+  ScanBarcode,
   Search,
   Settings,
   Sparkles,
@@ -47,6 +48,7 @@ export function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('collection');
+  const [openScannerOnLookup, setOpenScannerOnLookup] = useState(false);
   const [platforms, setPlatforms] = useState<Platform[]>([]);
   const [items, setItems] = useState<CollectionItem[]>([]);
   const [stats, setStats] = useState<CollectionStats | null>(null);
@@ -112,7 +114,7 @@ export function App() {
       .filter((item) => {
         if (platformFilter && item.platformId !== platformFilter) return false;
         if (q) {
-          const hay = `${item.title} ${item.productId} ${item.notes} ${item.tags.join(' ')} ${item.edition}`.toLowerCase();
+          const hay = `${item.title} ${item.productId} ${item.barcode || ''} ${item.notes} ${item.tags.join(' ')} ${item.edition}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         switch (statusFilter) {
@@ -156,6 +158,7 @@ export function App() {
       title: '',
       platformId: defaultPlat?.id || 'ps1',
       productId: '',
+      barcode: '',
       region: 'PAL',
       edition: 'Black Label / Standard',
       coverUrl: '',
@@ -176,6 +179,11 @@ export function App() {
       tagsText: '',
       components: buildComponentsFromPlatform(defaultPlat, defaultLang, status),
     });
+  }
+
+  function openQuickBarcodeScan() {
+    setActiveTab('lookup');
+    setOpenScannerOnLookup(true);
   }
 
   async function handleLogout() {
@@ -216,7 +224,41 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Sidebar */}
+      {/* Smartphone Top Header (visible on <= 820px) */}
+      <header className="mobile-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+          <div className="brand-mark" style={{ width: 30, height: 30, fontSize: 13 }}>CH</div>
+          <div className="brand-title" style={{ fontSize: 15 }}>CollectoHub</div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={openQuickBarcodeScan}
+            aria-label="Scan Barcode"
+          >
+            <ScanBarcode size={15} /> Scan
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            title={theme === 'light' ? 'Donker thema' : 'Licht thema'}
+            onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+          >
+            {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            title="Uitloggen"
+            onClick={handleLogout}
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
+      </header>
+
+      {/* Desktop Sidebar */}
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">CH</div>
@@ -270,7 +312,7 @@ export function App() {
             onClick={() => setActiveTab('lookup')}
           >
             <span className="nav-item-left">
-              <Database size={16} /> Product ID Lookup
+              <ScanBarcode size={16} /> Lookup &amp; Barcode
             </span>
           </button>
 
@@ -744,6 +786,8 @@ export function App() {
             defaultPuristLanguage={user.defaultPuristLanguage}
             currency={currency}
             onStartDraft={(draft) => setEditingDraft(draft)}
+            autoOpenScanner={openScannerOnLookup}
+            onScannerOpened={() => setOpenScannerOnLookup(false)}
           />
         )}
 
@@ -756,6 +800,55 @@ export function App() {
           />
         )}
       </main>
+
+      {/* Smartphone Sticky Bottom Navigation Bar (visible on <= 820px) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobiele navigatie">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'collection' ? 'active' : ''}`}
+          onClick={() => setActiveTab('collection')}
+        >
+          <Library size={19} />
+          <span>Collectie</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'purist' ? 'active' : ''}`}
+          onClick={() => setActiveTab('purist')}
+        >
+          <Sparkles size={19} />
+          <span>Purist</span>
+          {upgradeCount > 0 && <span className="mobile-nav-badge">{upgradeCount}</span>}
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'lookup' ? 'active' : ''}`}
+          onClick={() => setActiveTab('lookup')}
+        >
+          <ScanBarcode size={20} />
+          <span>Scan/Check</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'wishlist' ? 'active' : ''}`}
+          onClick={() => setActiveTab('wishlist')}
+        >
+          <Bookmark size={19} />
+          <span>Wishlist</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'settings' ? 'active' : ''}`}
+          onClick={() => setActiveTab('settings')}
+        >
+          <Settings size={19} />
+          <span>Beheer</span>
+        </button>
+      </nav>
 
       {editingDraft && (
         <ItemModal

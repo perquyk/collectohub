@@ -132,6 +132,7 @@ function hydrateItemRow(
       ? String(row.platform_short_name)
       : String(row.platform_id),
     productId: String(row.product_id || ''),
+    barcode: String(row.barcode || ''),
     region: String(row.region || 'PAL') as RegionCode,
     edition: String(row.edition || 'Standard'),
     coverUrl: String(row.cover_url || ''),
@@ -315,6 +316,7 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
   const region = String(body.region || 'PAL');
   const edition = String(body.edition || 'Black Label / Standard').trim();
   const productId = String(body.productId || '').trim().toUpperCase();
+  const barcode = String(body.barcode || '').replace(/[\s-]+/g, '').trim();
   const coverUrl = String(body.coverUrl || '').trim();
   const pricePaid = parseNumberOrNull(body.pricePaid);
   const purchaseDate = body.purchaseDate ? String(body.purchaseDate) : null;
@@ -343,12 +345,12 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
   const result = db
     .prepare(
       `INSERT INTO collection_items (
-        user_id, catalog_entry_id, status, title, platform_id, product_id, region, edition,
+        user_id, catalog_entry_id, status, title, platform_id, product_id, barcode, region, edition,
         cover_url, price_paid, purchase_date, purchase_source, target_max_price,
         estimated_value, estimated_loose, estimated_cib, estimated_new, price_updated_at,
         purist_enabled, purist_target_language, purist_require_cib, purist_target_edition,
         wishlist_priority, notes, tags_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       req.user!.id,
@@ -357,6 +359,7 @@ itemsRouter.post('/', (req: AuthenticatedRequest, res) => {
       title,
       platformId,
       productId,
+      barcode,
       region,
       edition,
       coverUrl,
@@ -441,6 +444,7 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
   const status: ItemStatus =
     body.status === 'owned' || body.status === 'wishlist' ? body.status : existing.status;
   const productId = String(body.productId ?? existing.productId).trim().toUpperCase();
+  const barcode = String(body.barcode ?? existing.barcode).replace(/[\s-]+/g, '').trim();
   const region = String(body.region ?? existing.region);
   const edition = String(body.edition ?? existing.edition).trim();
   const coverUrl = String(body.coverUrl ?? existing.coverUrl).trim();
@@ -502,7 +506,7 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
   const db = getDb();
   db.prepare(
     `UPDATE collection_items SET
-      status = ?, title = ?, platform_id = ?, product_id = ?, region = ?, edition = ?,
+      status = ?, title = ?, platform_id = ?, product_id = ?, barcode = ?, region = ?, edition = ?,
       cover_url = ?, price_paid = ?, purchase_date = ?, purchase_source = ?, target_max_price = ?,
       estimated_value = ?, estimated_loose = ?, estimated_cib = ?, estimated_new = ?,
       price_updated_at = CASE WHEN ? THEN datetime('now') ELSE price_updated_at END,
@@ -514,6 +518,7 @@ itemsRouter.put('/:id', (req: AuthenticatedRequest, res) => {
     title,
     platformId,
     productId,
+    barcode,
     region,
     edition,
     coverUrl,

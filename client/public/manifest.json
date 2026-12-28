@@ -1,0 +1,17 @@
+{
+  "name": "CollectoHub — Retro Game Archive",
+  "short_name": "CollectoHub",
+  "description": "Self-hosted retro game collectie, barcode scanner, Pre-Buy Check & Purist CIB tracker.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f1ea",
+  "theme_color": "#c84423",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

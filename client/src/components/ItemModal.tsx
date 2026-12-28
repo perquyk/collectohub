@@ -17,12 +17,14 @@ import {
   type RegionCode,
 } from '@shared/types';
 import { CoverArt } from './CoverArt';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
   Plus,
+  ScanBarcode,
   Search,
   Trash2,
   Upload,
@@ -51,6 +53,7 @@ export interface ItemDraft {
   title: string;
   platformId: string;
   productId: string;
+  barcode: string;
   region: RegionCode;
   edition: string;
   coverUrl: string;
@@ -79,6 +82,7 @@ export function createDraftFromItem(item: CollectionItem): ItemDraft {
     title: item.title,
     platformId: item.platformId,
     productId: item.productId,
+    barcode: item.barcode || '',
     region: item.region,
     edition: item.edition,
     coverUrl: item.coverUrl,
@@ -142,6 +146,7 @@ export function ItemModal({
   const [busy, setBusy] = useState(false);
   const [lookupMsg, setLookupMsg] = useState('');
   const [error, setError] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const selectedPlatform = useMemo(
     () => platforms.find((p) => p.id === draft.platformId),
@@ -366,6 +371,7 @@ export function ItemModal({
       title: draft.title.trim(),
       platformId: draft.platformId,
       productId: draft.productId.trim().toUpperCase(),
+      barcode: draft.barcode.replace(/[\s-]+/g, '').trim(),
       region: draft.region,
       edition: draft.edition.trim() || 'Standard',
       coverUrl: draft.coverUrl.trim(),
@@ -439,17 +445,9 @@ export function ItemModal({
             {lookupMsg && <div className="alert alert-info">{lookupMsg}</div>}
 
             {/* Top section: Cover + Core info */}
-            <div style={{ display: 'grid', gridTemplateColumns: '148px minmax(0, 1fr)', gap: 18 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div
-                  style={{
-                    width: 148,
-                    height: 184,
-                    borderRadius: 8,
-                    overflow: 'hidden',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
+            <div className="item-modal-top">
+              <div className="item-modal-cover-col">
+                <div className="item-modal-cover-box">
                   <CoverArt
                     coverUrl={draft.coverUrl}
                     title={draft.title || 'Nieuwe game'}
@@ -517,6 +515,28 @@ export function ItemModal({
                       title="Herken serial en vul catalogusgegevens in"
                     >
                       <Search size={13} /> Herken
+                    </button>
+                  </div>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">Barcode (EAN / UPC)</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      id="item-barcode"
+                      className="input mono"
+                      inputMode="numeric"
+                      value={draft.barcode}
+                      onChange={(e) => setDraft({ ...draft, barcode: e.target.value })}
+                      placeholder="bv. 0045496390907"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScannerOpen(true)}
+                      title="Scan barcode via camera of foto"
+                    >
+                      <ScanBarcode size={14} /> Scan
                     </button>
                   </div>
                 </label>
@@ -991,6 +1011,16 @@ export function ItemModal({
           </div>
         </form>
       </div>
+
+      {scannerOpen && (
+        <BarcodeScannerModal
+          onDetected={(code) => {
+            setScannerOpen(false);
+            setDraft((prev) => ({ ...prev, barcode: code }));
+          }}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
     </div>
   );
 }
